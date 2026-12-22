@@ -1,0 +1,55 @@
+name: EGX
+
+on:
+  schedule:
+    - cron: "40 13 * * 0-4"   # التحليل اليومي: الأحد-الخميس بعد الإغلاق
+    - cron: "15 */4 * * *"    # البوت يقرا رسايل تيليجرام (اختياري)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: egx
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Run
+        env:
+          APP_PIN: ${{ secrets.APP_PIN }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ "${{ github.event.schedule }}" = "15 */4 * * *" ]; then
+            [ -n "$TELEGRAM_TOKEN" ] && python bot.py || true
+          else
+            python main.py
+          fi
+      - name: Alert on failure
+        if: failure()
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          [ -n "$TELEGRAM_TOKEN" ] && curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=⚠️ التحديث اليومي لتطبيق البورصة فشل النهارده. افتح GitHub ← Actions وشوف آخر تشغيل، أو ابعت صورة الخطأ لـClaude." || true
+      - name: Save
+        if: success()
+        run: |
+          git config user.name "egx-bot"
+          git config user.email "egx-bot@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet && exit 0
+          git commit -m "update $(date -u +%F_%H%M)"
+          git pull --rebase && git push
