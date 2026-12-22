@@ -470,7 +470,7 @@ def main():
         payload["lab"] = clean(features.run_lab(inds, vd.get("lab", []), a.optimize, log))
         payload["dividends"] = clean(features.dividends(inds, meta, fund, vd.get("divs_manual", []), a.demo, log))
         payload["ipos"] = clean(features.ipos(inds, meta, vd.get("ipos", []), a.demo))
-        rem_all, rem_new = features.reminders(vd, payload["dividends"], payload["ipos"])
+        rem_all, rem_new = features.reminders(vd, payload["dividends"], payload["ipos"], save=not a.no_telegram)
         payload["reminders"] = rem_all
     except Exception as ex:
         import traceback; traceback.print_exc()

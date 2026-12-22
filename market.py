@@ -12,7 +12,7 @@ import requests
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MACRO = os.path.join(ROOT, "data", "macro")
 HIST = os.path.join(ROOT, "state", "market_history.csv")
-FEEDS = ["https://www.alborsaanews.com/feed/", "https://alborsaanews.com/feed/", "https://hapijournal.com/feed/"]
+FEEDS = ["https://www.alborsaanews.com/feed/", "https://hapijournal.com/feed/"]
 ASSETS = {"EGX30": ("^CASE30", "مؤشر EGX30"), "GOLD": ("GC=F", "الذهب (أوقية بالدولار)"),
           "SILVER": ("SI=F", "الفضة (أوقية بالدولار)"), "USD": ("EGP=X", "الدولار بالجنيه"),
           "BRENT": ("BZ=F", "خام برنت (دولار للبرميل)")}
@@ -165,37 +165,64 @@ def _clean_html(x):
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", x or ""))).strip()
 
 
+CLOSE_RX = r"ختام|اختتم|أغلق|اغلق|يغلق|إغلاق|اغلاق|نهاية|تعاملات (?:اليوم|جلسة)|جلسة (?:اليوم|الأحد|الاثنين|الإثنين|الثلاثاء|الأربعاء|الخميس)"
+EGX_RX = r"EGX\s?30|إيجي\s?إكس|المؤشر الرئيسي|البورصة المصرية|البورصة"
+
+
+def _article_text(url):
+    """Full text of a news article page (the feed often carries only an excerpt)."""
+    try:
+        r = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
+        if r.status_code != 200:
+            return ""
+        h = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", r.text)
+        m = re.search(r'(?is)<div[^>]+class="[^"]*(?:entry-content|post-content|article-content|td-post-content|single-content)[^"]*"[^>]*>(.*)', h)
+        part = m.group(1) if m else h
+        ps = re.findall(r"(?is)<p[^>]*>(.*?)</p>", part)
+        return _clean_html(" ".join(ps))[:12000]
+    except Exception:
+        return ""
+
+
 def fetch_wrap(log=print):
-    """Latest end-of-day market report from news feeds -> (text, title, link, date)."""
+    """Latest end-of-day market report from news feeds -> (date, text, title, link).
+    Feeds often hold only an excerpt, so the article page is read when needed."""
     try:
         import feedparser
     except Exception:
         return None
-    best = None
+    cands = []
     for url in FEEDS:
         try:
             r = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
             f = feedparser.parse(r.content)
-        except Exception:
+        except Exception as ex:
+            log(f"مصدر الأخبار {url} مش متاح: {ex}")
             continue
-        for e in f.entries[:60]:
+        for e in f.entries[:80]:
             body = _clean_html((e.get("content") or [{}])[0].get("value") if e.get("content") else e.get("summary", ""))
             title = _clean_html(e.get("title", ""))
             txt = title + ". " + body
-            if not re.search(r"EGX\s?30|إيجي\s?إكس", txt) or not re.search(r"ختام|اختتم|أغلق|اغلق|نهاية", txt):
+            if not re.search(EGX_RX, title) and not re.search(r"EGX\s?30|إيجي\s?إكس", txt):
                 continue
-            if not re.search(r"صاف|المؤسسات|الأفراد|الأجانب", txt):
+            if not re.search(r"EGX\s?30|إيجي\s?إكس|نقطة|مؤشر", txt):
                 continue
             pub = e.get("published_parsed")
             when = dt.date(*pub[:3]) if pub else dt.date.today()
-            cand = (when, txt, title, e.get("link", ""))
-            if best is None or cand[0] > best[0]:
-                best = cand
-        if best:
-            break
-    if not best:
-        log("مقدرتش ألاقي تقرير ختام البورصة في الأخبار النهارده.")
-    return best
+            cands.append((when, txt, title, e.get("link", "")))
+    cands.sort(key=lambda c: c[0], reverse=True)
+    tried = 0
+    for when, txt, title, link in cands:
+        good = lambda t: re.search(CLOSE_RX, t) and (parse_flows(t) or len(parse_indices(t)) >= 2)
+        if good(txt):
+            return (when, txt, title, link)
+        if link and tried < 8:
+            tried += 1
+            full = _article_text(link)
+            if full and good(title + ". " + full):
+                return (when, title + ". " + full, title, link)
+    log("مقدرتش ألاقي تقرير ختام البورصة في الأخبار.")
+    return None
 
 
 DEMO_WRAP = ("اختتمت البورصة المصرية تعاملات اليوم على ارتفاع، وصعد مؤشر EGX30 بنسبة 0.85% ليغلق عند مستوى 32150 نقطة، "

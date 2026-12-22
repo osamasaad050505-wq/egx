@@ -77,7 +77,10 @@ def health(run_started, last_date, prices, expected, macro, mk, fc, fund, warnin
     add("تغطية الأسهم", len(missing) <= len(expected) * .15, f"{len(prices)} سهم من {len(expected)}" + (f". ناقص: {', '.join(missing[:12])}" if missing else ""))
     add("الذهب والدولار والبترول", bool(macro) and len(macro) >= 4, f"اتحمّل {len(macro or {})} من 5")
     src = (mk or {}).get("source")
-    add("تقرير ختام الجلسة (EGX70/100/33 والتعاملات)", bool(src), f"آخر تقرير: {src['date']}" if src else "ملقتش تقرير النهارده")
+    rlag = np.busday_count(pd.Timestamp(src["date"]).date(), today, weekmask="Sun Mon Tue Wed Thu") if src else None
+    add("تقرير ختام الجلسة (EGX70/100/33 والتعاملات)", src and rlag <= 2,
+        (f"آخر تقرير: {src['date']}" + (" (المواقع بتنشره بالليل، فبيتقري في تحديث بالليل أو اليوم اللي بعده)" if rlag >= 1 else "")) if src
+        else "ملقتش تقرير. المواقع بتنشره بالليل، والتطبيق هيجرب تاني في تحديث الساعة 9:30 بالليل.")
     add("نموذج التوقعات", bool(fc), "شغال" + (" ومعدّي الاختبار" if fc and fc.get("ok") else " (بس مش معدّي اختبار الصدفة)" if fc else ""))
     add("أرقام الشركات", bool(fund and fund.get("n")), f"{(fund or {}).get('n', 0)} شركة")
     h = dict(run_at=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), seconds=round((dt.datetime.now() - run_started).total_seconds()),
