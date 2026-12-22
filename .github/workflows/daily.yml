@@ -4,6 +4,7 @@ on:
   schedule:
     - cron: "40 13 * * 0-4"   # التحليل اليومي: الأحد-الخميس بعد الإغلاق
     - cron: "15 */4 * * *"    # البوت يقرا رسايل تيليجرام (اختياري)
+    - cron: "30 19 * * 0-4"   # تحديث بالليل لتقرير ختام الجلسة (من غير رسايل)
   workflow_dispatch:
 
 permissions:
@@ -32,6 +33,8 @@ jobs:
         run: |
           if [ "${{ github.event.schedule }}" = "15 */4 * * *" ]; then
             [ -n "$TELEGRAM_TOKEN" ] && python bot.py || true
+          elif [ "${{ github.event.schedule }}" = "30 19 * * 0-4" ]; then
+            python main.py --no-telegram
           else
             python main.py
           fi
