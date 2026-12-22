@@ -194,7 +194,7 @@ async function finishUnlock(key) {
   if (TOKEN) { try { DATA = await decryptEnv(await getText('app.enc')) } catch {} }
   try { VAULT = await decryptEnv(await getText('vault.enc')) } catch { VAULT = null }
   $('#lock').classList.add('hide'); $('#app').classList.remove('hide');
-  go(location.hash.slice(1) || 'home');
+  { const h = location.hash.slice(1); history.replaceState({t: 'home'}, '', '#home'); TAB = 'home'; go('home', false); if (h && h !== 'home') go(h) }
   if (!LS.get('toured')) setTimeout(tourSheet, 400);
 }
 async function startLock() {
@@ -265,16 +265,22 @@ $('#nav').innerHTML = TABS.map(([k, t]) => `<button data-t="${k}"><svg viewBox="
 $('#nav').addEventListener('click', e => { const b = e.target.closest('button'); if (b) go(b.dataset.t) });
 let TAB = 'home', MODE = null;
 const PRO = () => LS.get('pro') === '1';
-function go(t) {
+// ---- back button (Android): every screen and every open sheet is a step in the history ----
+let POP_IGNORE = 0, PENDING_GO = null, PENDING_SHEET = false;
+function go(t, push = true) {
   if (t === 'mine') t = 'pf';
   if (!SCREENS[t] || !R[t]) t = 'home';
-  TAB = t; history.replaceState(null, '', '#' + t);
+  if (POP_IGNORE) { PENDING_GO = [t, push]; return }
+  const prev = TAB;
+  if (push && t !== prev && DATA) history.pushState({t, prev}, '', '#' + t);
+  else history.replaceState({...(history.state || {}), t, sheet: false}, '', '#' + t);
+  TAB = t;
   const [title, parent] = SCREENS[t];
   document.body.classList.toggle('simple', !PRO());
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.t === parent));
   $('#title').textContent = title;
   $('#asof').textContent = `آخر تحديث للأسعار: ${DATA.date}` + (DATA.demo ? ' (بيانات تجريبية)' : '');
-  const back = TABS.some(x => x[0] === t) || t === 'pf' ? '' : `<button class="link" data-go="${parent === 'home' ? 'home' : parent}" style="margin-bottom:6px">→ رجوع</button>`;
+  const back = TABS.some(x => x[0] === t) || t === 'pf' ? '' : `<button class="link" data-back="${parent === 'home' ? 'home' : parent}" style="margin-bottom:6px">→ رجوع</button>`;
   $('#view').innerHTML = `<div class="screen">${back}${R[t]()}</div>`; window.scrollTo(0, 0);
 }
 $('#refreshBtn').addEventListener('click', async () => { try { DATA = await decryptEnv(await getText('app.enc')); go(TAB); toast('اتحدث') } catch { toast('مقدرتش أحدّث') } });
@@ -2011,8 +2017,28 @@ R.set = () => {
 };
 
 // ---------- sheets ----------
-function sheet(html) { $('#sheetBody').innerHTML = html; $('#sheet').classList.add('on') }
-const close = () => $('#sheet').classList.remove('on');
+function sheet(html) {
+  const wasOpen = $('#sheet').classList.contains('on');
+  $('#sheetBody').innerHTML = html; $('#sheet').classList.add('on');
+  if (!wasOpen) { if (POP_IGNORE) PENDING_SHEET = true; else history.pushState({t: TAB, sheet: true}, '', '#' + TAB) }
+}
+function close() {
+  if (!$('#sheet').classList.contains('on')) return;
+  $('#sheet').classList.remove('on');
+  if (history.state && history.state.sheet) { POP_IGNORE++; history.back() }
+}
+window.addEventListener('popstate', e => {
+  if (POP_IGNORE) {
+    POP_IGNORE--;
+    if (PENDING_SHEET) { PENDING_SHEET = false; history.pushState({t: TAB, sheet: true}, '', '#' + TAB) }
+    if (PENDING_GO) { const [t, p] = PENDING_GO; PENDING_GO = null; go(t, p) }
+    return;
+  }
+  if ($('#sheet').classList.contains('on')) { $('#sheet').classList.remove('on'); return }
+  if (!DATA) return;
+  const t = (e.state && e.state.t) || location.hash.slice(1) || 'home';
+  if (t !== TAB) go(t, false);
+});
 $('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet' || e.target.dataset.close) close() });
 const symOpts = sel => DATA.stocks.slice().sort((a, b) => a.name.localeCompare(b.name, 'ar')).map(x => `<option value="${esc(x.symbol)}"${x.symbol === sel ? ' selected' : ''}>${esc(x.name)} (${esc(x.symbol)})</option>`).join('');
 const priceOf = s => DATA.stocks.find(x => x.symbol === s)?.close;
@@ -2121,6 +2147,7 @@ document.addEventListener('click', async e => {
   if (d.check !== undefined) return checkSheet(d.check);
   if (d.go) return go(d.go);
   if (d.mine) return mineSheet();
+  if (d.back) { if (history.state && history.state.prev === d.back) return history.back(); return go(d.back) }
   if (d.tour) return tourSheet();
   if (d.shot) { liveSheet(''); $('#lvOcr').innerHTML = '<b>اختار السهم، وبعدين دوس «📷 اقرا الأرقام من صورة شاشة».</b> ولو الصورة فيها رمز السهم، هيتعرف لوحده.'; return }
   if (d.stock) return stockSheet(d.stock);
@@ -2151,7 +2178,7 @@ document.addEventListener('click', async e => {
     try { await mutateVault(v => { v.settings.sharia = list; v.settings.sharia_only = only }, 'sharia'); toast('اتحفظ ✅'); runNow(true) } catch (er) { if (er.message !== 'notoken') toast(er.message) }
   }
 });
-window.addEventListener('hashchange', () => { if (DATA) go(location.hash.slice(1)) });
+window.addEventListener('hashchange', () => { if (DATA && location.hash.slice(1) !== TAB) go(location.hash.slice(1), false) });
 startLock();
 }
 </script>
