@@ -129,7 +129,7 @@ function repo() {
   return null;
 }
 let KEY = null, DATA = null, META = null, TOKEN = null;
-const api = (path, opt = {}) => fetch(`https://api.github.com/repos/${repo()}/${path}`, {...opt, cache: 'no-store',
+const api = (path, opt = {}) => fetch(`https://api.github.com/repos/${repo()}${path ? '/' + path : ''}`, {...opt, cache: 'no-store',
   headers: {...(opt.headers || {}), ...(TOKEN ? {Authorization: `Bearer ${TOKEN}`} : {}), 'X-GitHub-Api-Version': '2022-11-28'}});
 async function getText(file) {
   if (TOKEN && repo()) { const r = await api(`contents/${file}?ref=main`, {headers: {Accept: 'application/vnd.github.raw'}}); if (r.ok) return r.text() }
@@ -2089,12 +2089,20 @@ function openTokenHelp() {
   <li>في <b>Permissions</b> اختار <b>Contents</b> و<b>Actions</b>، وخلي الاتنين <b>Read and write</b>.</li>
   <li>دوس <b>Generate token</b>، وانسخ المفتاح، والصقه هنا.</li></ol>
   <label for="tk">المفتاح</label><input id="tk" dir="ltr" autocomplete="off" placeholder="github_pat_...">
-  <p class="mut sm">المفتاح بيتحفظ متشفر على الموبايل ده بس.</p>
+  <p id="tkMsg" class="sm" style="color:var(--dn);font-weight:600"></p><p class="mut sm">المفتاح بيتحفظ متشفر على الموبايل ده بس.</p>
   <div class="row2"><button id="tkGo">احفظ</button><button class="ghost" data-close="1">بعدين</button></div>`);
   $('#tkGo').addEventListener('click', async () => {
-    const t = $('#tk').value.trim(); if (!t) return;
-    TOKEN = t; const r = await api('');
-    if (!r.ok) { TOKEN = null; return toast('المفتاح مش شغال. اتأكد إنك اخترت المستودع الصح.') }
+    const t = $('#tk').value.replace(/\s+/g, ''), msg = $('#tkMsg');
+    if (!t) return msg.textContent = 'الخانة فاضية. الصق المفتاح الأول.';
+    if (!/^(github_pat_|ghp_)/.test(t)) return msg.textContent = 'ده مش شكل المفتاح. المفتاح لازم يبدأ بـ github_pat_';
+    if (!repo()) return msg.textContent = 'مش عارف اسم المستودع. افتح التطبيق من لينك github.io بتاعك.';
+    msg.textContent = 'بجرّب المفتاح...'; $('#tkGo').disabled = true;
+    let r; TOKEN = t;
+    try { r = await api('') } catch { TOKEN = null; $('#tkGo').disabled = false; return msg.textContent = 'مفيش اتصال بالنت. جرّب تاني.' }
+    $('#tkGo').disabled = false;
+    if (!r.ok) { TOKEN = null; return msg.textContent = r.status === 401 ? 'المفتاح غلط أو اتنسخ ناقص. انسخه تاني كله.' : r.status === 404 ? `المفتاح مش واصل للمستودع ${repo()}. في GitHub اتأكد إنك اخترت Only select repositories ← egx.` : `GitHub رد بخطأ (${r.status}). جرّب تاني بعد دقيقة.` }
+    const pm = await r.json().catch(() => ({}));
+    if (pm.permissions && !pm.permissions.push) { TOKEN = null; return msg.textContent = 'المفتاح شغال بس من غير صلاحية الكتابة. خلي Contents على Read and write.' }
     LS.set('tok', await encryptEnv({t})); close(); toast('اتصلت ✅');
     try { VAULT = await decryptEnv(await getText('vault.enc')) } catch {} go(TAB);
   });
