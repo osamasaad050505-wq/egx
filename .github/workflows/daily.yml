@@ -2,7 +2,7 @@ name: EGX
 
 on:
   schedule:
-    - cron: "40 13 * * 0-4"   # التحليل اليومي: الأحد-الخميس بعد الإغلاق
+    - cron: "20 5 * * 0-4"    # التحليل اليومي: الأحد-الخميس الصبح قبل الجلسة (Yahoo بيتأخر يوم في أسعار مصر)
     - cron: "15 */4 * * *"    # البوت يقرا رسايل تيليجرام (اختياري)
     - cron: "30 19 * * 0-4"   # تحديث بالليل لتقرير ختام الجلسة (من غير رسايل)
   workflow_dispatch:
@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main                # آخر نسخة وقت التشغيل، مش وقت الضغط على الزرار
       # أي تحديث للتطبيق بيترفع كملف واحد اسمه update.zip، وبياناتك مش بتتلمس
       - name: Install update
         run: |
@@ -27,7 +29,7 @@ jobs:
             unzip -o -q update.zip -x "vault.enc" "app.enc" "meta.json" "state/*" "data/*" ".github/*" -d .
             rm -f update.zip
           fi
-          rm -f daily.yml
+          rm -rf daily.yml __pycache__
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -35,6 +37,7 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Run
         env:
+          PYTHONDONTWRITEBYTECODE: "1"
           APP_PIN: ${{ secrets.APP_PIN }}
           APP_PIN_OLD: ${{ secrets.APP_PIN_OLD }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
