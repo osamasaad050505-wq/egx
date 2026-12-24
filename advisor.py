@@ -76,6 +76,40 @@ def update_levels(levels, portfolio, inds, stop_k):
     return levels
 
 
+def manual_levels(p, prices):
+    """Stocks with no automatic prices: you type the close. Same rules as manLevels in index.html."""
+    buy, s0 = float(p["buy_price"]), float(p["stop"]) if p.get("stop") else None
+    stop, hit, tgt = s0, None, None
+    target = buy + 2 * (buy - s0) if s0 and s0 < buy else None
+    since = max(p.get("buy_date") or "", p.get("stop_date") or "")
+    for x in prices if s0 else []:
+        if x["d"] < since:
+            continue
+        if x["c"] <= stop:
+            hit = x["d"]; break
+        if target and x["c"] >= target:
+            tgt = tgt or x["d"]
+        if s0 < buy and x["c"] - buy >= buy - s0:
+            stop = max(stop, buy)
+    return dict(stop=stop, target=target, hit_stop=hit, hit_target=tgt)
+
+
+def manual_verdict(p, prices, today=None):
+    today = today or dt.date.today()
+    lv = manual_levels(p, prices)
+    if lv["hit_stop"]:
+        return "sell", f"قفل تحت سعر الحماية {px(lv['stop'])} يوم {lv['hit_stop']}. القاعدة: بيعه في أول جلسة.", lv
+    if not lv["stop"]:
+        return "check", "السهم ده من غير سعر حماية. اكتبه من صفحة أسهمي.", lv
+    last = dt.date.fromisoformat(prices[-1]["d"]) if prices else None
+    gap = [last + dt.timedelta(days=k) for k in range(1, min(15, (today - last).days))] if last else []
+    if not last or any(d.weekday() not in (4, 5) for d in gap):
+        return "check", f"اكتب آخر سعر إقفال في التطبيق علشان يتقارن بالحماية {px(lv['stop'])}.", lv
+    if lv["hit_target"] and not p.get("trimmed"):
+        return "watch", f"وصل الهدف {px(lv['target'])}. القاعدة: بيع النص، وحماية الباقي عند {px(lv['stop'])}.", lv
+    return "ok", f"احتفظ، وسعر الحماية {px(lv['stop'])}.", lv
+
+
 # ------------------------------------------------------------------ verdict (mirror of analyzeHolding in index.html)
 def verdict(h, st, lv, total, mode, max_pos, cash_ok=True):
     c, buy = st["close"], h["buy_price"]
@@ -146,7 +180,8 @@ def dividends(symbols_dates, demo=False):
 def track(v, priv, stocks, mode, max_pos, last_date, log=print):
     pf, levels = v.data["portfolio"], priv["levels"]
     cash = float(v.data["settings"].get("cash") or 0)
-    total = (sum(p["qty"] * stocks[p["symbol"]]["close"] for p in pf if p["symbol"] in stocks) + cash) or 1
+    total = (sum(p["qty"] * stocks[p["symbol"]]["close"] for p in pf if p["symbol"] in stocks) + cash
+             + sum(p["qty"] * (v.data.get("manual", {}).get(p["symbol"], {}).get("prices") or [dict(c=p["buy_price"])])[-1]["c"] for p in pf if p["symbol"] not in stocks)) or 1
     old, now, changes, rows = priv["verdicts"], {}, [], []
     for p in pf:
         s = p["symbol"]

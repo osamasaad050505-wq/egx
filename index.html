@@ -236,17 +236,18 @@ async function runNow(silent) {
   if (!silent) toast(r.ok ? 'بدأ التحديث. افتح التطبيق تاني بعد حوالي 5 دقايق.' : 'التحديث مبدأش. اتأكد إن صلاحيات المفتاح فيها Actions.');
 }
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` };
+const vCash = (v, d) => { v.settings.cash = Math.max(0, Math.round(((+v.settings.cash || 0) + d) * 100) / 100) };
 function vBuy(v, s, q, p, stop) {
   const x = v.portfolio.find(a => a.symbol === s);
   if (x) { const t = x.qty + q; x.buy_price = +((x.qty * x.buy_price + q * p) / t).toFixed(6); x.qty = t }
-  else v.portfolio.push({symbol: s, qty: q, buy_price: p, buy_date: today(), ...(stop ? {stop} : {})});
+  else v.portfolio.push({symbol: s, qty: q, buy_price: p, buy_date: today(), ...(stop ? {stop, stop_date: today()} : {})});
   (v.journal ||= []).push({date: today(), type: 'buy', symbol: s, qty: q, price: p});
 }
 function vSell(v, s, q, p) {
   const x = v.portfolio.find(a => a.symbol === s); if (!x) throw new Error('السهم مش في محفظتك');
   q = Math.min(q, x.qty); const pnl = (p - x.buy_price) * q;
   (v.closed ||= []).push({symbol: s, qty: q, buy_price: x.buy_price, sell_price: p, pnl: +pnl.toFixed(2), date: today(), buy_date: x.buy_date});
-  x.qty -= q; if (x.qty <= 0) v.portfolio.splice(v.portfolio.indexOf(x), 1);
+  x.qty -= q; x.trimmed = true; if (x.qty <= 0) v.portfolio.splice(v.portfolio.indexOf(x), 1);
   (v.journal ||= []).push({date: today(), type: 'sell', symbol: s, qty: q, price: p});
   return pnl;
 }
@@ -291,7 +292,7 @@ $('#refreshBtn').addEventListener('click', async () => { try { DATA = await decr
 const KIND = {check: 'راجع', buy: 'اشتري', sell: 'بيع', watch: 'خلي بالك', wait: 'استنى', ok: 'تمام'};
 const portfolio = () => (VAULT?.portfolio || []).map(p => ({...p, ...(DATA.portfolio.find(x => x.symbol === p.symbol && x.qty === p.qty && x.buy_price === p.buy_price) || DATA.portfolio.find(x => x.symbol === p.symbol) || {}), qty: p.qty, buy_price: p.buy_price}));
 const heldAnalysis = () => { const pf = (VAULT?.portfolio || []).filter(p => p.qty > 0), cash = +(VAULT?.settings?.cash ?? mineLoad().cash) || 0;
-  const tot = pf.reduce((a, p) => a + p.qty * (stockOf(p.symbol)?.close || p.buy_price), cash) || 1;
+  const tot = pf.reduce((a, p) => a + p.qty * (closeOf(p.symbol) || p.buy_price), cash) || 1;
   return pf.map(p => analyzeHolding({symbol: p.symbol, qty: +p.qty, buy_price: +p.buy_price}, tot)) };
 // today's to-do: your stocks (live from what you own now) + the daily plan for everything else
 const planNow = () => { const held = new Set((VAULT?.portfolio || []).map(p => p.symbol)), before = new Set(DATA.portfolio.map(p => p.symbol));
@@ -314,6 +315,7 @@ R.today = () => {
   <h2>تعمل إيه النهارده؟</h2>
   ${planNow().map(x => `<div class="step ${x.kind === 'check' ? 'watch' : x.kind}"><span class="dot"></span><div><b>${KIND[x.kind]}</b><br>${esc(x.text)}
      ${x.symbol && x.kind === 'buy' ? `<div class="row2" style="margin-top:8px"><button class="ghost" data-why="${esc(x.symbol)}">ليه؟</button><button class="ghost" data-check="${esc(x.symbol)}">افحص</button><button data-buy="${esc(x.symbol)}">اشتريته</button></div>` : ''}
+     ${x.symbol && manOf(x.symbol) ? `<button class="ghost" data-man="${esc(x.symbol)}" style="width:100%;margin-top:8px">✏️ اكتب سعر الإقفال</button>` : ''}
      ${x.symbol && x.kind === 'sell' ? `<div class="row2" style="margin-top:8px"><button class="red" data-sell="${esc(x.symbol)}">بعته</button></div>` : ''}</div></div>`).join('')}
   <h2>هل البورصة أحسن من شهادة البنك؟</h2>
   ${bankCard('المحفظة الوهمية', pp.bank, `بتنفذ نصايح التطبيق لوحدها من ${pp.start}`)}
@@ -345,11 +347,12 @@ function spark(v) {
 R.pf = () => {
   const an = Object.fromEntries(heldAnalysis().map(a => [a.h.symbol, a])), d = DATA.discipline;
   const pf = portfolio().map(p => { const a = an[p.symbol]; if (!a?.st) return {...p, level: 'watch', alert: a ? `${a.title}. ${a.act}` : p.alert};
-    return {...p, name: a.st.name, close: a.st.close, stop: a.newStop, target: a.target, done: a.lv.done, pnl: a.pl, pnl_pct: a.pnl, alert: `${a.title}. ${a.act}`, level: {sell: 'sell', trim: 'watch', check: 'watch'}[a.verdict] || 'ok'} });
+    return {...p, name: a.st.name, close: a.st.close, stop: a.noStop ? null : a.newStop, target: a.target, manual: !!a.st.manual, done: a.lv.done, pnl: a.pl, pnl_pct: a.pnl, alert: `${a.title}. ${a.act}`, level: {sell: 'sell', trim: 'watch', check: 'watch'}[a.verdict] || 'ok'} });
   const tot = pf.reduce((a, p) => a + (p.pnl || 0), 0);
   return `
   <button data-mine="1" class="card hero" style="display:block;width:100%;text-align:start;padding:16px;margin-bottom:12px"><span class="mut">جديد</span><b style="font-size:22px">لو كنت مكاني</b><span class="sm" style="color:#fff">سجّل أسهمك والسيولة اللي معاك، وأقولك كنت هعمل إيه بالظبط ←</span></button>
   <div class="row2"><button data-buy="">+ سجّل شراء</button><button class="ghost" data-sell="">سجّل بيع</button></div>
+  <button class="card" data-cash="1" style="display:flex;justify-content:space-between;align-items:center;width:100%;margin-top:8px;color:var(--ink);font-weight:400"><span>💵 السيولة: <b>${VAULT?.settings?.cash != null ? N(cashNow(), 0) + ' جنيه' : 'لسه مكتبتهاش'}</b></span><span style="color:var(--acc)">${VAULT?.settings?.cash != null ? 'عدّل' : 'ضيف'}</span></button>
   <button data-live="" style="width:100%;margin-top:8px;background:var(--warn)">⚡ السعر اتغير في الجلسة؟ استشيرني</button>
   <button class="ghost" data-prac="1" style="width:100%;margin-top:8px">🎯 محفظة التدريب (فلوس وهمية بقراراتك)</button>
   <h2>الأسهم اللي معاك ${pf.length ? `<small class="mut">· ربح/خسارة مفتوحة ${N(tot, 0)}</small>` : ''}</h2>
@@ -358,7 +361,7 @@ R.pf = () => {
      <div class="lv"><div><small>الكمية</small>${N(p.qty, 0)}</div><div><small>اشتريت بـ</small>${N(p.buy_price)}</div><div><small>دلوقتي</small>${N(p.close)}</div></div>
      <div class="lv"><div><small>سعر الحماية</small>${N(p.stop)}</div><div><small>الهدف</small>${p.done ? 'اتباع جزء' : N(p.target)}</div><div><small>ربح/خسارة</small>${N(p.pnl, 0)}</div></div>
      <p class="sm" style="margin:0">${esc(p.alert || 'هيتحلل في التحديث الجاي.')}</p>
-     <div class="grid2" style="margin-top:8px"><button class="ghost" data-live="${esc(p.symbol)}">⚡ السعر اتغير؟</button><button class="ghost" data-calc="${esc(p.symbol)}">احسب المتوسط</button><button class="ghost" data-setstop="${esc(p.symbol)}">غيّر الحماية</button><button class="${p.level === 'sell' ? 'red' : 'ghost'}" data-sell="${esc(p.symbol)}">بعت</button></div></div>`).join('')
+     <div class="grid2" style="margin-top:8px">${p.manual ? `<button data-man="${esc(p.symbol)}">✏️ سعر الإقفال</button>` : `<button class="ghost" data-live="${esc(p.symbol)}">⚡ السعر اتغير؟</button>`}<button class="ghost" data-calc="${esc(p.symbol)}">احسب المتوسط</button><button class="ghost" ${p.manual ? 'data-man' : 'data-setstop'}="${esc(p.symbol)}">غيّر الحماية</button><button class="${p.level === 'sell' ? 'red' : 'ghost'}" data-sell="${esc(p.symbol)}">بعت</button></div></div>`).join('')
    : `<div class="card mut">محفظتك فاضية. لما تشتري سهم دوس «سجّل شراء». ولو لسه بتتعلم، تابع المحفظة الوهمية في صفحة «النهارده» الأول.</div>`}
   <h2>التزامك بسعر الحماية</h2>
   <div class="card">${d.score == null ? '<p class="mut" style="margin:0">لسه مفيش مواقف. كل ما سهم معاك ينزل تحت سعر الحماية، التطبيق هيسجل بعته في وقتها ولا لأ.</p>'
@@ -883,6 +886,7 @@ function levelOf(h) {
 }
 function analyzeHolding(h, total) {
   const st = stockOf(h.symbol);
+  { const m = !st && manOf(h.symbol); if (m) return analyzeManual(h, m, total) }
   if (!st) return {h, verdict: 'unknown', title: 'التطبيق مش بيتابعه', why: ['مفيش أسعار للسهم ده.'], act: 'مفيش أسعار للسهم ده عند التطبيق، فمش هينبهك لو كسر الوقف. تابعه من برنامج السمسرة.'};
   const c = st.close, pnl = c / h.buy_price - 1, val = h.qty * c, w = val / total, maxW = 1 / (DATA.cfg.max_positions || 5);
   const sig = (DATA.mode === 'swing' ? st.sw : st.wk), riskDist = c - st.stop;
@@ -942,7 +946,7 @@ function cashPlan(cash, total, heldSet, pre = 0) {
 // ---------- «لو كنت مكاني»: extras ----------
 const FEE = () => DATA.cfg.fee ?? .0015;
 const divOf = r => r.div != null && r.div !== '' && !isNaN(+r.div) && +r.div > 0 ? +r.div : (DATA.mine?.divs?.[r.symbol] || 0) * r.qty;
-function netOf(r) { const st = stockOf(r.symbol), c = st?.close ?? r.buy_price, f = FEE();
+function netOf(r) { const c = closeOf(r.symbol) ?? r.buy_price, f = FEE();
   return {gross: (c - r.buy_price) * r.qty, net: r.qty * c * (1 - f) - r.qty * r.buy_price * (1 + f) + divOf(r), fees: r.qty * (c + r.buy_price) * f, div: divOf(r)} }
 function swapsFor(A, held) {
   const shOnly = (VAULT?.settings ?? DATA.settings)?.sharia_only, out = [];
@@ -990,7 +994,7 @@ function changesHtml() {
 }
 function mineReport() {
   const m = mineLoad(), rows = m.rows.filter(r => r.qty > 0 && r.buy_price > 0);
-  const value = rows.reduce((a, r) => a + r.qty * (stockOf(r.symbol)?.close ?? r.buy_price), 0), cost = rows.reduce((a, r) => a + r.qty * r.buy_price, 0);
+  const value = rows.reduce((a, r) => a + r.qty * (closeOf(r.symbol) ?? r.buy_price), 0), cost = rows.reduce((a, r) => a + r.qty * r.buy_price, 0);
   const total = value + (+m.cash || 0) || 1, A = rows.map(r => analyzeHolding(r, total));
   const lvl = DATA.market?.advice?.level || (DATA.regime.name === 'سوق ضعيف' ? 'bad' : DATA.regime.name === 'سوق قوي' ? 'good' : 'mid');
   let pre = 0, bud = (+m.cash || 0) * (lvl === 'good' ? .8 : lvl === 'mid' ? .4 : 0);
@@ -1026,7 +1030,7 @@ function mineReport() {
      <div class="sm mut">${N(a.h.qty, 0)} سهم · اشتريت بـ${N(a.h.buy_price)} · دلوقتي ${N(a.st.close)} · صافي ${(n => `${n >= 0 ? 'كسبان' : 'خسران'} ${N(Math.abs(n), 0)}`)(netOf(a.h).net)} جنيه بعد العمولات${netOf(a.h).div ? ' والتوزيعات' : ''} · ${Math.round(a.w * 100)}% من فلوسك</div>
      <h3 style="margin:8px 0 4px">${esc(a.title)}</h3><p class="sm" style="margin:0">${esc(a.act)}${a.verdict === 'add' ? ` <b>اقتراحي: ${a.useQty.toLocaleString('en-US')} سهم دلوقتي.</b>` : ''}</p>
      <div class="lv"><div><small>الحماية</small><span class="dn">${N(a.newStop)}</span></div><div><small>الهدف</small><span class="up">${N(a.target)}</span></div><div><small>RSI</small>${N(a.st.rsi, 0)}</div></div>
-     <details><summary>ليه؟</summary><ul class="why">${a.why.map(w => `<li>${esc(w)}</li>`).join('')}</ul></details><button class="link" data-tm="${esc(a.st.symbol)}">⏳ آلة الزمن</button><button class="link" data-live="${esc(a.st.symbol)}">${['sell', 'trim', 'add'].includes(a.verdict) ? '⚡ قبل ما تنفذ: اكتب السعر وعمق السعر' : '⚡ السعر اتغير في الجلسة؟'}</button>
+     <details><summary>ليه؟</summary><ul class="why">${a.why.map(w => `<li>${esc(w)}</li>`).join('')}</ul></details>${a.st.manual ? `<button class="link" data-man="${esc(a.st.symbol)}">✏️ اكتب سعر الإقفال</button>` : `<button class="link" data-tm="${esc(a.st.symbol)}">⏳ آلة الزمن</button>`}<button class="link"${a.st.manual ? ' hidden' : ''} data-live="${esc(a.st.symbol)}">${['sell', 'trim', 'add'].includes(a.verdict) ? '⚡ قبل ما تنفذ: اكتب السعر وعمق السعر' : '⚡ السعر اتغير في الجلسة؟'}</button>
      <div class="row2" style="margin-top:6px"><a class="btn ghost" style="text-align:center;text-decoration:none;background:var(--accbg);color:var(--acc)" href="${TV(a.st.symbol)}">الشارت</a>${a.verdict === 'sell' || a.verdict === 'trim' ? `<button class="red" data-sell="${esc(a.st.symbol)}">سجّل البيع</button>` : ''}${a.verdict === 'add' ? `<button data-buy="${esc(a.st.symbol)}">سجّل الزيادة</button>` : ''}</div></div>`
     : `<div class="step wait"><span class="dot"></span><div><b>${esc(a.h.symbol)}</b><br>${esc(a.act)}</div></div>`).join('')}
   ${+m.cash > 0 ? `<h2>السيولة: ${N(+m.cash, 0)} جنيه</h2>
@@ -1044,12 +1048,12 @@ function mineReport() {
 }
 function mineSheet() {
   const m = mineLoad();
-  const rowsHtml = () => m.rows.map((r, i) => `<div class="card" style="padding:10px;margin-bottom:6px"><div class="row2" style="justify-content:space-between"><b>${esc(stockOf(r.symbol)?.name || r.symbol)}</b><button class="link" data-mdel="${i}">مسح</button></div>
+  const rowsHtml = () => m.rows.map((r, i) => `<div class="card" style="padding:10px;margin-bottom:6px"><div class="row2" style="justify-content:space-between"><b>${esc(stockOf(r.symbol)?.name || manOf(r.symbol)?.name || r.symbol)}</b><button class="link" data-mdel="${i}">مسح</button></div>
     <div class="grid2"><div><label>الكمية</label><input type="number" inputmode="numeric" data-mq="${i}" value="${r.qty}"></div><div><label>اشتريت بكام (المتوسط)</label><input type="number" step="any" inputmode="decimal" data-mp="${i}" value="${r.buy_price}"></div></div>
     <label>توزيعات استلمتها من السهم ده (جنيه، اختياري)</label><input type="number" inputmode="numeric" data-mdv="${i}" value="${r.div ?? ''}" placeholder="${DATA.mine?.divs?.[r.symbol] ? 'التطبيق لقى ' + Math.round(DATA.mine.divs[r.symbol] * r.qty) : 'اتركه فاضي'}"></div>`).join('');
   sheet(`<h2 style="margin-top:0">لو كنت مكاني</h2><p class="mut sm">اكتب الأسهم اللي معاك وبكام اشتريتها، والسيولة اللي معاك، وأنا هقولك كسبان ولا خسران، وكنت هعمل إيه لو كنت مكانك.</p>
    <div id="mRows">${rowsHtml()}</div>
-   <div class="card" style="padding:10px"><b class="sm">ضيف سهم</b><select id="mS">${symOpts('')}</select>
+   <div class="card" style="padding:10px"><b class="sm">ضيف سهم</b><select id="mS">${symOpts('')}${manOpts('')}</select>
     <div class="grid2"><div><label for="mQ">الكمية</label><input id="mQ" type="number" inputmode="numeric"></div><div><label for="mP">سعر الشراء</label><input id="mP" type="number" step="any" inputmode="decimal"></div></div>
     <button class="ghost" id="mAdd" style="width:100%;margin-top:8px">+ ضيف</button></div>
    <label for="mCash">معاك سيولة (كاش) كام؟</label><input id="mCash" type="number" inputmode="numeric" value="${m.cash || ''}">
@@ -1480,11 +1484,11 @@ function liveSheet(sym) {
 function findStock(q) {
   q = (q || '').trim(); if (!q) return null;
   const U = q.toUpperCase();
-  return DATA.stocks.find(x => x.symbol === U) || DATA.stocks.find(x => x.name === q) || DATA.stocks.find(x => x.name.includes(q)) || DATA.stocks.find(x => x.symbol.startsWith(U));
+  return DATA.stocks.find(x => x.symbol === U) || DATA.stocks.find(x => x.name === q) || DATA.stocks.find(x => x.name.includes(q)) || DATA.stocks.find(x => x.symbol.startsWith(U)) || manList().find(x => x.symbol === U || x.name.includes(q));
 }
 function searchBox() {
   return `<div style="position:relative;margin-bottom:12px"><input id="q" list="qList" placeholder="🔍 اكتب اسم أي سهم أو رمزه" autocomplete="off" style="font-size:17px;padding:14px">
-   <datalist id="qList">${DATA.stocks.map(x => `<option value="${esc(x.name)}">${esc(x.symbol)}</option>`).join('')}</datalist></div>`;
+   <datalist id="qList">${DATA.stocks.map(x => `<option value="${esc(x.name)}">${esc(x.symbol)}</option>`).join('')}${manList().map(x => `<option value="${esc(x.name)}">${esc(x.symbol)}</option>`).join('')}</datalist></div>`;
 }
 document.addEventListener('change', e => { if (e.target.id === 'q') { const s = findStock(e.target.value); if (s) { e.target.value = ''; stockSheet(s.symbol) } else toast('مش لاقي السهم ده') } });
 document.addEventListener('keydown', e => { if (e.target.id === 'q' && e.key === 'Enter') { const s = findStock(e.target.value); if (s) { e.target.value = ''; stockSheet(s.symbol) } } });
@@ -1499,6 +1503,7 @@ R.home = () => {
    ${adv ? `<p class="sm" style="margin:6px 0 0;color:#ffffffdd">السوق: ${esc(adv.title)}</p>` : ''}</div>
   ${DATA.mine?.changes?.length ? `<button data-mine="1" style="all:unset;display:block;cursor:pointer;width:100%">${changesHtml()}</button>` : ''}
   ${rem.map(r => `<div class="card sm" style="border-inline-start:4px solid var(--warn)">⏰ ${esc(r.text)}</div>`).join('')}
+  ${heldAnalysis().filter(a => a.st?.manual && a.verdict === 'check').map(a => `<button class="ghost" data-man="${esc(a.st.symbol)}" style="width:100%;margin-top:8px">✏️ ${esc(a.st.name)}: ${esc(a.title)}</button>`).join('')}
   <button data-go="guide" style="width:100%;margin:10px 0">🧭 إزاي أستخدم التطبيق: من البحث لحد البيع</button>
   <div class="tiles">
    <button class="tile" data-go="pf"><span class="ic">📈</span>عندي سهم<small>أسهمك، ونصايح «لو كنت مكاني»</small></button>
@@ -1519,6 +1524,7 @@ R.more = () => {
 document.addEventListener('change', e => { if (e.target.id === 'proT') { LS.set('pro', e.target.checked ? '1' : '0'); go(TAB) } });
 
 function stockSheet(sym) {
+  if (manOf(sym)) return manualSheet(sym);
   const st = stockOf(sym); if (!st) return;
   const pf = portfolio(), h = pf.find(p => p.symbol === sym), mrow = mineLoad().rows.find(r => r.symbol === sym);
   const chk = autoChecks(st), bad = chk.filter(c => c[1] === 'bad'), warn = chk.filter(c => c[1] === 'warn');
@@ -1760,7 +1766,7 @@ function zcalc(z) {
   const g = DATA.market?.assets?.GOLD, g21 = +z.assets.g21price || (g?.egp21) || 0, g24 = g21 * 24 / 21, nisab = 85 * g21;
   const a = z.assets, gold = (+a.gold21 || 0) * g21 + (+a.gold18 || 0) * g24 * 18 / 24 + (+a.gold24 || 0) * g24;
   const silver = (+a.silver || 0) * (DATA.market?.assets?.SILVER?.egp || 0);
-  const stocks = portfolio().reduce((s, p) => s + p.qty * (stockOf(p.symbol)?.close || p.buy_price), 0);
+  const stocks = portfolio().reduce((s, p) => s + p.qty * (closeOf(p.symbol) || p.buy_price), 0);
   const stockZ = z.intent === 'skip' ? 0 : stocks;
   const parts = [['الكاش', +a.cash || 0], ['الحسابات في البنك', +a.bank || 0], ['الشهادات والودايع', +a.certs || 0], ['فلوس ليك عند الناس (مضمون ترجع)', +a.recv || 0],
     ['الدهب', gold], ['الفضة', silver], ['الأسهم (بالقيمة السوقية)', stockZ], ['ديون عليك مستحقة', -(+a.debts || 0)]];
@@ -1981,7 +1987,7 @@ function ocrApply(g) {
   $('#lvP').dispatchEvent(new Event('input'));
 }
 // ================= guide: how to use the app, from search to sell =================
-const newsLinks = sym => { const st = stockOf(sym); if (!st) return [];
+const newsLinks = sym => { const st = stockOf(sym) || manOf(sym); if (!st) return [];
   return [['📰 آخر الأخبار', `https://news.google.com/search?q=${encodeURIComponent('"' + st.name + '" when:30d')}&hl=ar&gl=EG&ceid=EG:ar`],
     ['📢 الإفصاحات (مباشر)', `https://www.mubasher.info/markets/EGX/stocks/${encodeURIComponent(sym)}/news`], ['📈 الشارت', TV(sym)]] };
 const linkBtns = sym => newsLinks(sym).map(([t, u]) => `<a class="btn ghost" target="_blank" rel="noopener" style="text-align:center;text-decoration:none;background:var(--accbg);color:var(--acc)" href="${esc(u)}">${t}</a>`).join('');
@@ -2041,6 +2047,77 @@ function guideStock(fill) {
 }
 document.addEventListener('change', e => { if (e.target.id === 'gS') { GSYM = e.target.value; guideStock(true) } });
 document.addEventListener('input', e => { if (['gCap', 'gRisk', 'gIn', 'gSt'].includes(e.target.id)) guideCalc() });
+// ================= stocks without automatic prices: you type the close, the app guards the stop =================
+const isoOf = x => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+const manList = () => (DATA.untracked || []).filter(x => !stockOf(x.symbol));
+const manOf = s => { if (stockOf(s)) return null; const i = manList().find(x => x.symbol === s), prices = VAULT?.manual?.[s]?.prices || [];
+  return i || prices.length ? {symbol: s, name: i?.name || s, sector: i?.sector || 'غير محدد', prices} : null };
+const closeOf = s => stockOf(s)?.close ?? manOf(s)?.prices.at(-1)?.c;
+const manOpts = sel => manList().map(x => `<option value="${esc(x.symbol)}"${x.symbol === sel ? ' selected' : ''}>${esc(x.name)} (${esc(x.symbol)}) - سعره بتكتبه إنت</option>`).join('');
+function sessionMissed(d) {        // a finished Sunday-Thursday session after date d, before today
+  const x = new Date(d + 'T12:00'), t = today();
+  for (let i = 0; i < 15; i++) { x.setDate(x.getDate() + 1); if (isoOf(x) >= t) return false; if (x.getDay() < 5) return true }
+  return true;
+}
+function manLevels(p, prices) {    // same rules as manual_levels in advisor.py
+  const buy = +p.buy_price, stop0 = p.stop ? +p.stop : null; let stop = stop0, hit = null, tgt = null;
+  const target = stop0 && stop0 < buy ? buy + 2 * (buy - stop0) : null, from = [p.buy_date || '', p.stop_date || ''].sort().at(-1);
+  if (stop0) for (const {d, c} of prices) { if (d < from) continue;
+    if (c <= stop) { hit = d; break }
+    if (target && c >= target) tgt ||= d;
+    if (stop0 < buy && c - buy >= buy - stop0) stop = Math.max(stop, buy) }
+  return {stop, target, hitStop: hit, hitTarget: tgt, done: !!p.trimmed, split: null};
+}
+function analyzeManual(h, m, total) {
+  const p = (VAULT?.portfolio || []).find(x => x.symbol === h.symbol) || h, last = m.prices.at(-1), c = last?.c ?? h.buy_price, lv = manLevels(p, m.prices);
+  const st = {symbol: m.symbol, name: m.name, sector: m.sector, close: c, manual: true}, val = h.qty * c;
+  const R = {h, st, lv, pnl: c / h.buy_price - 1, val, w: val / total, score: 2, pl: (c - h.buy_price) * h.qty, newStop: lv.stop ?? c, target: lv.target, noStop: !lv.stop,
+    why: [last ? `آخر سعر كتبته: ${px(c)} يوم ${last.d}.` : 'لسه مكتبتش سعر إقفال للسهم ده.', 'مفيش مؤشرات للسهم ده، فالتطبيق بيتابع الوقف والهدف بس.']};
+  if (lv.hitStop) Object.assign(R, {verdict: 'sell', title: 'بيع كله', act: `قفل تحت سعر الحماية ${px(lv.stop)} (يوم ${lv.hitStop}). القاعدة: يتباع في أول جلسة بأمر محدد قريب من السعر.`});
+  else if (!lv.stop) Object.assign(R, {verdict: 'check', title: 'حط سعر الحماية', act: 'السهم ده من غير وقف خسارة. اكتبه علشان التطبيق يقدر ينبهك.'});
+  else if (!last || sessionMissed(last.d)) Object.assign(R, {verdict: 'check', title: 'اكتب سعر الإقفال', act: `التطبيق محتاج آخر سعر إقفال من برنامج السمسرة علشان يقارنه بالحماية ${px(lv.stop)}.`});
+  else if (lv.hitTarget && !lv.done) Object.assign(R, {verdict: 'trim', title: 'بيع نص الكمية وخد مكسب', sellQty: Math.floor(h.qty / 2), act: `وصل الهدف ${px(lv.target)}. كنت هبيع ${Math.floor(h.qty / 2).toLocaleString('en-US')} سهم، وحماية الباقي عند ${px(lv.stop)}.`});
+  else Object.assign(R, {verdict: 'hold', title: 'احتفظ', act: `السعر فوق الحماية ${px(lv.stop)}.${lv.target && !lv.done ? ` والهدف ${px(lv.target)}.` : ''}`});
+  return R;
+}
+function manualSheet(sym) {
+  const m = manOf(sym); if (!m) return;
+  const p = (VAULT?.portfolio || []).find(x => x.symbol === sym), a = p && analyzeManual({symbol: sym, qty: +p.qty, buy_price: +p.buy_price}, m, 1), last = m.prices.at(-1);
+  const d0 = (() => { const x = new Date(); if (x.getHours() < 15) x.setDate(x.getDate() - 1); while (x.getDay() > 4) x.setDate(x.getDate() - 1); return isoOf(x) })();
+  sheet(`<h2 style="margin:0">${esc(m.name)} <small class="mut">${esc(sym)}</small></h2>
+   <p class="sm mut">مفيش مصدر تلقائي لسعر السهم ده. اكتب سعر الإقفال من برنامج السمسرة، والتطبيق يقارنه بالوقف والهدف.</p>
+   ${a ? `<div class="step ${{sell: 'sell', trim: 'watch', check: 'watch'}[a.verdict] || 'ok'}" style="display:block"><b>${esc(a.title)}</b><p class="sm" style="margin:4px 0 0">${esc(a.act)}</p></div>` : '<div class="card sm">السهم مش متسجل عندك. لو معاك، دوس «سجّل شراء».</div>'}
+   <div class="grid2"><div><label for="mnD">يوم الإقفال</label><input id="mnD" type="date" value="${d0}" max="${today()}"></div><div><label for="mnC">سعر الإقفال</label><input id="mnC" type="number" step="any" inputmode="decimal" placeholder="${last ? px(last.c) : ''}"></div></div>
+   ${p ? `<label for="mnS">سعر الحماية (وقف الخسارة)</label><input id="mnS" type="number" step="any" inputmode="decimal" value="${a.lv.stop ? px(a.lv.stop) : ''}">` : ''}
+   <button id="mnGo" style="width:100%;margin-top:12px">احفظ</button>
+   ${m.prices.length ? `<h3 style="margin:14px 0 6px">آخر أسعار كتبتها</h3><div class="card list">${m.prices.slice(-5).reverse().map(x => `<div><span>${esc(x.d)}</span>${N(x.c)}</div>`).join('')}</div>` : ''}
+   <h3 style="margin:14px 0 6px">الأخبار</h3><div class="grid2">${linkBtns(sym)}</div>
+   <div class="row2" style="margin-top:8px"><button data-buy="${esc(sym)}">سجّل شراء</button>${p ? `<button class="red" data-sell="${esc(sym)}">سجّل بيع</button>` : ''}</div>
+   <button class="ghost" data-close="1" style="width:100%;margin-top:8px">قفل</button>`);
+  $('#mnGo').addEventListener('click', async () => {
+    const d = $('#mnD').value, c = +$('#mnC').value || null, s = +$('#mnS')?.value || null, oldS = a?.lv.stop ?? null, newS = s && (!oldS || px(s) !== px(oldS)) ? s : null;
+    if (!c && !newS) return toast('اكتب سعر الإقفال أو غيّر الحماية');
+    if (c && (!d || d > today())) return toast('اختار يوم صح');
+    const near = last?.c ?? p?.buy_price; if (c && near && (c > near * 1.5 || c < near / 1.5) && !confirmTwice('mn' + c)) return toast('السعر ده بعيد أوي عن آخر سعر. راجعه، ولو صح دوس احفظ تاني.', 4500);
+    $('#mnGo').disabled = true;
+    try { await mutateVault(v => { if (c) { const x = ((v.manual ||= {})[sym] ||= {prices: []}); x.prices = [...x.prices.filter(q => q.d !== d), {d, c}].sort((q, r) => q.d.localeCompare(r.d)).slice(-250) }
+        const h = v.portfolio.find(q => q.symbol === sym); if (h && newS) { h.stop = newS; h.stop_date = today() } }, 'manual');
+      close(); go(TAB); toast('اتحفظ ✅') } catch (e) { $('#mnGo').disabled = false; if (e.message !== 'notoken') toast(e.message) } });
+}
+let CONF = null; const confirmTwice = k => { const ok = CONF === k; CONF = k; return ok };
+// ---------- cash ----------
+const cashNow = () => +(VAULT?.settings?.cash ?? 0) || 0;
+function cashSheet() {
+  sheet(`<h2 style="margin-top:0">السيولة</h2><p class="sm mut">دي الفلوس الكاش المخصصة للأسهم ولسه مشترتش بيها. متكتبش فيها فلوس مصاريفك أو الطوارئ.</p>
+   <label for="csV">معاك كاش كام؟ (جنيه)</label><input id="csV" type="number" step="any" inputmode="decimal" value="${cashNow() || ''}"><div id="csT" class="card sm" style="margin-top:10px"></div>
+   <div class="row2" style="margin-top:12px"><button id="csGo">احفظ</button><button class="ghost" data-close="1">إلغاء</button></div>`);
+  const val = (VAULT?.portfolio || []).reduce((s, p) => s + p.qty * (closeOf(p.symbol) ?? p.buy_price), 0);
+  const f = () => { const c = +$('#csV').value || 0; $('#csT').innerHTML = `أسهمك ${N(val, 0)} + الكاش ${N(c, 0)} = <b>${N(val + c, 0)}</b> جنيه.<br><label class="chk" style="border:0;padding:6px 0 0"><span>خلي الإجمالي ده هو رأس مالي في الإعدادات</span><input type="checkbox" id="csK" checked></label>` };
+  f(); $('#csV').addEventListener('input', f);
+  $('#csGo').addEventListener('click', async () => { const c = +$('#csV').value; if (!(c >= 0)) return toast('اكتب المبلغ صح'); const k = $('#csK').checked;
+    try { await mutateVault(v => { v.settings.cash = c; if (k && val + c > 0) v.settings.capital = Math.round(val + c) }, 'cash'); MINE = null; close(); go(TAB); toast('اتحفظ ✅ والكميات هتتحسب عليه في التحديث الجاي', 3500) } catch (e) { if (e.message !== 'notoken') toast(e.message) } });
+}
+
 COURSE.forEach((u, i) => u.u = u.u.replace(/الوحدة \d+/, 'الوحدة ' + (i + 1)));
 const ALL = COURSE.flatMap(u => u.l);
 const done = () => { const s = new Set(JSON.parse(LS.get('course') || '[]')); (VAULT?.settings?.course || []).forEach(x => s.add(x)); return s };
@@ -2140,25 +2217,29 @@ window.addEventListener('popstate', e => {
 });
 $('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet' || e.target.dataset.close) close() });
 const symOpts = sel => DATA.stocks.slice().sort((a, b) => a.name.localeCompare(b.name, 'ar')).map(x => `<option value="${esc(x.symbol)}"${x.symbol === sel ? ' selected' : ''}>${esc(x.name)} (${esc(x.symbol)})</option>`).join('');
-const priceOf = s => DATA.stocks.find(x => x.symbol === s)?.close;
+const priceOf = s => closeOf(s);
 function tradeSheet(type, sym) {
   const pf = portfolio(), held = pf.find(p => p.symbol === sym);
   const pick = [...DATA.picks.swing, ...DATA.picks.weekly].find(p => p.symbol === sym);
   sheet(`<h2 style="margin-top:0">${type === 'buy' ? 'سجّل شراء' : 'سجّل بيع'}</h2>
-   <label for="tS">السهم</label><select id="tS">${type === 'sell' ? pf.map(p => `<option value="${esc(p.symbol)}"${p.symbol === sym ? ' selected' : ''}>${esc(p.name || p.symbol)}</option>`).join('') : symOpts(sym)}</select>
+   <label for="tS">السهم</label><select id="tS">${type === 'sell' ? pf.map(p => `<option value="${esc(p.symbol)}"${p.symbol === sym ? ' selected' : ''}>${esc(p.name || p.symbol)}</option>`).join('') : symOpts(sym) + manOpts(sym)}</select>
    <label for="tQ">عدد الأسهم</label><input id="tQ" type="number" inputmode="numeric" value="${type === 'sell' ? (held?.qty || '') : (pick?.qty || '')}">
    <label for="tP">السعر اللي ${type === 'buy' ? 'اشتريت' : 'بعت'} بيه</label><input id="tP" type="number" step="any" inputmode="decimal" value="${esc(priceOf(sym) ?? '')}">
    ${type === 'buy' ? `<label for="tSt">سعر الحماية (وقف الخسارة)</label><input id="tSt" type="number" step="any" inputmode="decimal" value="${stockOf(sym) ? px(stockOf(sym).stop) : ''}"><p class="sm mut" style="margin:4px 0 0">التطبيق هيثبّته، وهيرفعه بس لما السهم يطلع. اعمل بيه أمر أو تنبيه في برنامج السمسرة كمان.</p>` : ''}
+   ${VAULT?.settings?.cash != null ? `<label class="chk" style="border:0"><span>${type === 'buy' ? 'اخصم المبلغ من السيولة' : 'ضيف المبلغ للسيولة'}</span><input type="checkbox" id="tCash" checked></label>` : ''}
    <div class="row2" style="margin-top:16px"><button id="tGo" class="${type === 'sell' ? 'red' : ''}">تأكيد</button><button class="ghost" data-close="1">إلغاء</button></div>`);
-  $('#tS').addEventListener('change', e => { $('#tP').value = priceOf(e.target.value) ?? ''; const x = stockOf(e.target.value); if ($('#tSt') && x) $('#tSt').value = px(x.stop) });
+  $('#tS').addEventListener('change', e => { $('#tP').value = priceOf(e.target.value) ?? ''; const x = stockOf(e.target.value); if ($('#tSt')) $('#tSt').value = x ? px(x.stop) : '' });
   $('#tGo').addEventListener('click', async () => {
     const s = $('#tS').value, q = parseInt($('#tQ').value), p = parseFloat($('#tP').value);
     if (!s || !(q > 0) || !(p > 0)) return toast('اكتب الكمية والسعر صح');
     const sl = +$('#tSt')?.value || null; if (sl && sl >= p) return toast('سعر الحماية لازم يكون أقل من سعر الشراء');
+    if (type === 'buy' && !sl && !stockOf(s) && !pf.some(x => x.symbol === s)) return toast('اكتب سعر الحماية. من غيره التطبيق مش هيقدر ينبهك في السهم ده.', 4000);
+    const useCash = !!$('#tCash')?.checked;
     $('#tGo').disabled = true; $('#tGo').textContent = 'بحفظ...';
     let pnl = 0;
     try {
-      await mutateVault(v => { type === 'buy' ? vBuy(v, s, q, p, sl) : (pnl = vSell(v, s, q, p)) }, `${type} ${s}`);
+      await mutateVault(v => { if (type === 'buy') { vBuy(v, s, q, p, sl); if (useCash) vCash(v, -q * p * (1 + FEE())) }
+        else { const had = v.portfolio.find(x => x.symbol === s)?.qty || 0; pnl = vSell(v, s, q, p); if (useCash) vCash(v, Math.min(q, had) * p * (1 - FEE())) } }, 'trade'); MINE = null;
       close(); go(TAB);
       toast(type === 'buy' ? `✅ اتسجل شراء ${q} سهم ${s}` : `${pnl >= 0 ? '🎉 كسبت' : '📉 خسرت'} ${Math.abs(pnl).toFixed(0)} جنيه`);
       runNow(true);
@@ -2174,7 +2255,7 @@ function stopSheet(sym) {
   const warn = () => { const x = +$('#ssV').value; $('#ssM').textContent = x && x < lv.stop && !lv.hitStop ? 'ده أقل من الحماية الحالية. تنزيل الوقف بيكبّر خسارتك المحتملة.' : x >= st.close ? 'ده أعلى من آخر سعر، فالتطبيق هيقولك بيع.' : '' };
   $('#ssV').addEventListener('input', warn);
   $('#ssGo').addEventListener('click', async () => { const x = +$('#ssV').value; if (!(x > 0)) return toast('اكتب سعر صحيح');
-    try { await mutateVault(v => { const q = v.portfolio.find(a => a.symbol === sym); if (q) q.stop = x }, 'stop'); close(); go(TAB); toast('اتحفظ ✅') } catch (e) { if (e.message !== 'notoken') toast(e.message) } });
+    try { await mutateVault(v => { const q = v.portfolio.find(a => a.symbol === sym); if (q) { q.stop = x; q.stop_date = today() } }, 'stop'); close(); go(TAB); toast('اتحفظ ✅') } catch (e) { if (e.message !== 'notoken') toast(e.message) } });
 }
 function calcSheet(sym) {
   const h = portfolio().find(p => p.symbol === sym) || {};
@@ -2260,6 +2341,8 @@ document.addEventListener('click', async e => {
   if (d.go) return go(d.go);
   if (d.mine) return mineSheet();
   if (d.back) { if (history.state && history.state.prev === d.back) return history.back(); return go(d.back) }
+  if (d.man) return manualSheet(d.man);
+  if (d.cash) return cashSheet();
   if (d.setstop) return stopSheet(d.setstop);
   if (d.tour) return tourSheet();
   if (d.shot) { liveSheet(''); $('#lvOcr').innerHTML = '<b>اختار السهم، وبعدين دوس «📷 اقرا الأرقام من صورة شاشة».</b> ولو الصورة فيها رمز السهم، هيتعرف لوحده.'; return }

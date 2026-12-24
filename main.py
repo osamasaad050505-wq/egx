@@ -171,14 +171,18 @@ def regime(df):
     return dict(b50=b50, b200=b200, name="سوق محايد", tip="اختار الأسهم القوية بس، وبكميات معتدلة.")
 
 
-def portfolio_view(v, stk, verdicts):
+def portfolio_view(v, stk, verdicts, names=None):
     """Same single verdict everywhere: home page, «أسهمي» and Telegram."""
     vd = {r["symbol"]: r for r in verdicts}
     out = []
     for p in v.data["portfolio"]:
         r, x = stk.get(p["symbol"]), vd.get(p["symbol"])
         if not r or not x:
-            out.append(dict(p, alert="مفيش أسعار للسهم ده عند Yahoo، فالتطبيق مش بيحميه. تابع سعره والوقف من برنامج السمسرة.", level="check")); continue
+            pr = v.data.get("manual", {}).get(p["symbol"], {}).get("prices") or []
+            lv, a, m = advisor.manual_verdict(p, pr)
+            c = pr[-1]["c"] if pr else p["buy_price"]
+            out.append(dict(p, name=(names or {}).get(p["symbol"], p["symbol"]), close=c, stop=m["stop"], target=m["target"],
+                            pnl=(c - p["buy_price"]) * p["qty"], pnl_pct=c / p["buy_price"] - 1, alert=a, level=lv)); continue
         lv, a = {"sell": "sell", "trim": "watch", "check": "check"}.get(x["verdict"], "ok"), x["text"]
         if lv == "ok" and (r["close"] - x["stop"]) / r["close"] < 0.03:
             a, lv = f"قرب من سعر الحماية {px(x['stop'])}. لو قفل تحته بيعه.", "watch"
@@ -394,6 +398,7 @@ def main():
     if len(prices) < 5:
         sys.exit("البيانات مش كفاية — اتأكد من الإنترنت أو حط ملفات في data/manual")
     expected = list(meta)
+    all_meta = meta                              # including stocks the provider has no prices for
     meta = {s: m for s, m in meta.items() if s in prices}
     days, problems = market_days(prices), {}
     for s, d in prices.items():
@@ -465,7 +470,7 @@ def main():
     events = sorted([e for e in events if e["date"] >= str(dt.date.today() - dt.timedelta(days=1))], key=lambda e: e["date"])
     advisor.update_levels(priv["levels"], v.data["portfolio"], inds, cfg["stop_atr_mult"])      # must not fail silently
     vrows, vchanges, vtrack = advisor.track(v, priv, stk, mode, cfg["max_positions"], last, log)
-    pv = portfolio_view(v, stk, vrows)
+    pv = portfolio_view(v, stk, vrows, {s: m["name"] for s, m in all_meta.items()})
     disc = discipline(v, priv, last)
     plan = action_plan(pv, mode_picks, mode, reg, long, cfg, proof, ((mk or {}).get("advice") or {}).get("level"))
     try:
@@ -494,6 +499,7 @@ def main():
         v.save()                       # otherwise the app owns this file: rewriting it could undo something you just saved
     vd = v.data
     try:
+        payload["untracked"] = [dict(symbol=s, name=m["name"], sector=m["sector"]) for s, m in all_meta.items() if s not in stk]
         payload["reach"] = clean(features.reach_table(inds))
         payload["recs_eval"] = clean(features.track_recs(vd.get("recs", []), prices, last))
         payload["lab"] = clean(features.run_lab(inds, vd.get("lab", []), a.optimize, log))
