@@ -8,7 +8,7 @@ import pandas as pd
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(ROOT, "state")
-RBT = os.path.join(STATE, "rules_backtest.json")
+RBT = os.path.join(STATE, "rules_backtest2.json")
 VTXT = {"sell": "بيع كله", "trim": "بيع جزء", "add": "زوّد", "hold": "احتفظ", "check": "راجعه بنفسك"}
 
 

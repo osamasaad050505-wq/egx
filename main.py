@@ -178,7 +178,7 @@ def portfolio_view(v, stk, verdicts):
     for p in v.data["portfolio"]:
         r, x = stk.get(p["symbol"]), vd.get(p["symbol"])
         if not r or not x:
-            out.append(dict(p, alert="مفيش بيانات للسهم ده", level="watch")); continue
+            out.append(dict(p, alert="مفيش أسعار للسهم ده عند Yahoo، فالتطبيق مش بيحميه. تابع سعره والوقف من برنامج السمسرة.", level="check")); continue
         lv, a = {"sell": "sell", "trim": "watch", "check": "check"}.get(x["verdict"], "ok"), x["text"]
         if lv == "ok" and (r["close"] - x["stop"]) / r["close"] < 0.03:
             a, lv = f"قرب من سعر الحماية {px(x['stop'])}. لو قفل تحته بيعه.", "watch"

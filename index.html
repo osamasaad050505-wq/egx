@@ -296,7 +296,7 @@ const heldAnalysis = () => { const pf = (VAULT?.portfolio || []).filter(p => p.q
 // today's to-do: your stocks (live from what you own now) + the daily plan for everything else
 const planNow = () => { const held = new Set((VAULT?.portfolio || []).map(p => p.symbol)), before = new Set(DATA.portfolio.map(p => p.symbol));
   if (!VAULT) return DATA.plan;
-  const mine = heldAnalysis().filter(a => a.st && ['sell', 'trim', 'check'].includes(a.verdict)).map(a => ({kind: {sell: 'sell', trim: 'watch', check: 'check'}[a.verdict], symbol: a.st.symbol, text: `${a.st.name}: ${a.title}. ${a.act}`}));
+  const mine = heldAnalysis().filter(a => ['sell', 'trim', 'check', 'unknown'].includes(a.verdict)).map(a => ({kind: {sell: 'sell', trim: 'watch', check: 'check', unknown: 'check'}[a.verdict], symbol: a.h.symbol, text: `${a.st?.name || a.h.symbol}: ${a.title}. ${a.act}`}));
   const rest = DATA.plan.filter(x => x.kind !== 'ok' && !(x.symbol && (held.has(x.symbol) || before.has(x.symbol))));
   return [...mine.sort((a, b) => (b.kind === 'sell') - (a.kind === 'sell')), ...rest, ...(held.size && !mine.length ? [{kind: 'ok', symbol: null, text: 'أسهمك مفيش فيها حاجة مطلوبة النهارده.'}] : [])] };
 const R = {};
@@ -344,7 +344,7 @@ function spark(v) {
 
 R.pf = () => {
   const an = Object.fromEntries(heldAnalysis().map(a => [a.h.symbol, a])), d = DATA.discipline;
-  const pf = portfolio().map(p => { const a = an[p.symbol]; if (!a?.st) return p;
+  const pf = portfolio().map(p => { const a = an[p.symbol]; if (!a?.st) return {...p, level: 'watch', alert: a ? `${a.title}. ${a.act}` : p.alert};
     return {...p, name: a.st.name, close: a.st.close, stop: a.newStop, target: a.target, done: a.lv.done, pnl: a.pl, pnl_pct: a.pnl, alert: `${a.title}. ${a.act}`, level: {sell: 'sell', trim: 'watch', check: 'watch'}[a.verdict] || 'ok'} });
   const tot = pf.reduce((a, p) => a + (p.pnl || 0), 0);
   return `
@@ -883,7 +883,7 @@ function levelOf(h) {
 }
 function analyzeHolding(h, total) {
   const st = stockOf(h.symbol);
-  if (!st) return {h, verdict: 'unknown', title: 'مفيش بيانات', why: ['السهم ده مش في قايمة الأسهم اللي التطبيق بيتابعها.'], act: 'ضيفه في ملف symbols.csv علشان يتحلل.'};
+  if (!st) return {h, verdict: 'unknown', title: 'التطبيق مش بيتابعه', why: ['مفيش أسعار للسهم ده.'], act: 'مفيش أسعار للسهم ده عند التطبيق، فمش هينبهك لو كسر الوقف. تابعه من برنامج السمسرة.'};
   const c = st.close, pnl = c / h.buy_price - 1, val = h.qty * c, w = val / total, maxW = 1 / (DATA.cfg.max_positions || 5);
   const sig = (DATA.mode === 'swing' ? st.sw : st.wk), riskDist = c - st.stop;
   let score = (st.above200 ? 1 : 0) + (st.above50 ? 1 : 0) + (st.rs >= .6 ? 1 : 0) + (sig != null ? 1 : 0) - (st.rsi > 75 ? 1 : 0) - (st.chg5 > .15 ? 1 : 0) - (st.rs < .35 ? 1 : 0);
@@ -1993,7 +1993,7 @@ R.guide = () => {
   const cap = (VAULT?.settings || DATA.settings || {}).capital || '';
   return `<div class="card hero"><span class="mut">من البحث لحد البيع</span><b style="font-size:21px">امشي على الـ7 خطوات بالترتيب</b>
     <p class="sm" style="margin:6px 0 0">لو خطوة قالت لأ، سيب السهم وشوف غيره.</p></div>
-  <div class="step watch" style="display:block"><b>خلي الوقف عند شركة السمسرة كمان</b><p class="sm" style="margin:6px 0 0">التطبيق بينبهك مرة بعد الإقفال، مش جوه الجلسة، ومش بينفذ بيع. اعمل أمر أو تنبيه بنفس الرقم في برنامج السمسرة.</p></div>
+  <div class="step watch" style="display:block"><b>خلي الوقف عند شركة السمسرة كمان</b><p class="sm" style="margin:6px 0 0">أسعار التطبيق بتوصل متأخرة يوم، فتنبيهه بييجي الصبح اللي بعد الكسر، ومش بينفذ بيع. اعمل أمر أو تنبيه بنفس الرقم في برنامج السمسرة.</p></div>
   ${step(1, 'شوف السوق الأول', ul(['<b>سوق قوي:</b> كمّل للخطوة 2.', '<b>سوق محايد:</b> نص الكمية، والأسهم القوية بس.', '<b>سوق ضعيف:</b> متشتريش جديد، وتابع اللي معاك.'])
     + `<p class="sm">حالة السوق في آخر تحديث: <b>${esc(DATA.regime.name)}</b></p><button class="ghost" data-go="market" style="width:100%">افتح السوق</button>`)}
   ${step(2, 'اختار السهم', `<p class="sm">من <b>الفرص ← أسبوعي</b>، أو دوّر على سهم سمعت عنه. اختاره هنا علشان باقي الخطوات تشتغل عليه:</p>
@@ -2008,14 +2008,14 @@ R.guide = () => {
     <div><label for="gIn">سعر الدخول</label><input id="gIn" type="number" step="any" inputmode="decimal"></div>
     <div><label for="gSt">وقف الخسارة</label><input id="gSt" type="number" step="any" inputmode="decimal"></div></div><div id="gOut" style="margin-top:10px"></div>
     ${ul(['قارن السعر ببرنامج السمسرة الأول.', 'استخدم <b>أمر محدد</b>، مش أمر سوق.', 'لو السعر طلع فوق الدخول بأكتر من 3%، سيبه.', 'اكتب الدخول والوقف والهدف قبل ما تشتري.'])}<div id="gBuy"></div>`)}
-  ${step(6, 'تابعه كل يوم بعد الإقفال', ul(['قارن <b>سعر الإقفال</b> بالوقف اللي كتبته يوم الشراء.', 'الوقف يطلع بس، ومينزلش أبدًا. التطبيق بيثبّته، وبيرفعه لما السهم يطلع. الاستثناء الوحيد هو التوزيعات والتجزئة، لأن السعر نفسه بيتعدل.', 'شوف لو فيه خبر جديد عن الشركة.', 'متزودش في سهم خسران علشان تنزّل المتوسط.'])
+  ${step(6, 'تابعه كل يوم', ul(['<b>بعد الإقفال:</b> قارن سعر الإقفال في برنامج السمسرة بالوقف. متستناش التطبيق، لأن أسعاره بتوصل متأخرة يوم.', '<b>الصبح قبل الجلسة:</b> افتح التطبيق وشوف «المطلوب منك».', 'الوقف يطلع بس، ومينزلش أبدًا. التطبيق بيثبّته، وبيرفعه لما السهم يطلع. الاستثناء الوحيد هو التوزيعات والتجزئة، لأن السعر نفسه بيتعدل.', 'شوف لو فيه خبر جديد عن الشركة.', 'متزودش في سهم خسران علشان تنزّل المتوسط.'])
     + '<button class="ghost" data-go="pf" style="width:100%">افتح أسهمي</button>')}
   ${step(7, 'بيع إمتى؟', `<div class="list"><div><span>قفل تحت الوقف</span><b class="dn">بيع كله</b></div><div><span>وصل الهدف</span><b>بيع النص، والوقف لسعر الشراء</b></div>
     <div><span>خبر سيئ غيّر سبب الشراء</span><b class="dn">راجع واخرج</b></div><div><span>شهرين من غير حركة</span><b>قارنه بفرصة تانية</b></div><div><span>نزول عادي فوق الوقف</span><b>متعملش حاجة</b></div></div>
     <p class="sm mut">الوقف مش ضمان: السهم ممكن يفتح تحته أو ميلاقيش مشتري، فالخسارة تبقى أكبر.</p>`)}
   <div class="card"><h3 style="margin-top:0">إزاي تحسّن عائدك؟</h3>${ul(['خلي خسايرك صغيرة. خسارة 50% محتاجة مكسب 100% علشان ترجع.', 'صفقات أقل وأنضف، علشان العمولة متاكلش المكسب.', '4 أو 5 أسهم من قطاعات مختلفة.', 'سيب الكسبان يكمل، واقفل الخسران عند الوقف.', 'كل شهر قارن نتيجتك بشهادة البنك وEGX30. لو أقل منهم لفترة طويلة، راجع الطريقة أو قلل المبلغ.'])}
     <p class="sm mut">مفيش طريقة بتضمن عائد. الخطوات دي بتنظم قرارك وبتحد من الخسارة.</p></div>
-  <div class="card"><h3 style="margin-top:0">روتينك في 10 دقايق</h3>${ul(['<b>بعد الإقفال:</b> الوقف، وبعدين الأخبار، وبعدين «المطلوب منك».', '<b>تاني يوم في الجلسة:</b> نفّذ اللي قررته بس، بأمر محدد.', '<b>آخر الأسبوع:</b> راجع صفقاتك: التزمت بالخطة ولا لأ؟'])}</div>`;
+  <div class="card"><h3 style="margin-top:0">روتينك في 10 دقايق</h3>${ul(['<b>بعد الإقفال:</b> قارن السعر بالوقف في برنامج السمسرة.', '<b>الصبح قبل الجلسة:</b> «المطلوب منك»، وبعدين أخبار أسهمك.', '<b>في الجلسة:</b> نفّذ اللي قررته بس، بأمر محدد.', '<b>آخر الأسبوع:</b> راجع صفقاتك: التزمت بالخطة ولا لأ؟'])}</div>`;
 };
 function guideCalc() {
   const o = $('#gOut'); if (!o) return;
