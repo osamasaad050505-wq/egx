@@ -20,6 +20,14 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      # أي تحديث للتطبيق بيترفع كملف واحد اسمه update.zip، وبياناتك مش بتتلمس
+      - name: Install update
+        run: |
+          if [ -f update.zip ]; then
+            unzip -o -q update.zip -x "vault.enc" "app.enc" "meta.json" "state/*" "data/*" ".github/*" -d .
+            rm -f update.zip
+          fi
+          rm -f daily.yml
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -28,31 +36,38 @@ jobs:
       - name: Run
         env:
           APP_PIN: ${{ secrets.APP_PIN }}
+          APP_PIN_OLD: ${{ secrets.APP_PIN_OLD }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           if [ "${{ github.event.schedule }}" = "15 */4 * * *" ]; then
-            [ -n "$TELEGRAM_TOKEN" ] && python bot.py || true
+            if [ -n "$TELEGRAM_TOKEN" ]; then python bot.py; fi
           elif [ "${{ github.event.schedule }}" = "30 19 * * 0-4" ]; then
             python main.py --no-telegram
           else
             python main.py
           fi
+      - name: Save
+        run: |
+          git config user.name "egx-bot"
+          git config user.email "egx-bot@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -q -m "update"
+          for i in 1 2 3 4 5; do
+            if git pull --rebase -q && git push -q; then exit 0; fi
+            git rebase --abort 2>/dev/null || true
+            sleep 5
+          done
+          exit 1
       - name: Alert on failure
         if: failure()
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          [ -n "$TELEGRAM_TOKEN" ] && curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
-            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
-            --data-urlencode "text=⚠️ التحديث اليومي لتطبيق البورصة فشل النهارده. افتح GitHub ← Actions وشوف آخر تشغيل، أو ابعت صورة الخطأ لـClaude." || true
-      - name: Save
-        if: success()
-        run: |
-          git config user.name "egx-bot"
-          git config user.email "egx-bot@users.noreply.github.com"
-          git add -A
-          git diff --cached --quiet && exit 0
-          git commit -m "update $(date -u +%F_%H%M)"
-          git pull --rebase && git push
+          if [ -n "$TELEGRAM_TOKEN" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+              --data-urlencode "text=⚠️ تحديث تطبيق البورصة فشل أو متحفظش. النصايح اللي في التطبيق من آخر تحديث ناجح. افتح GitHub ← Actions وشوف آخر تشغيل، أو ابعت صورة الخطأ لـClaude." > /dev/null || true
+          fi
