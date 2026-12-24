@@ -67,7 +67,7 @@ def replay_data(inds, df, n=16, bars=700):
     return out
 
 
-def health(run_started, last_date, prices, expected, macro, mk, fc, fund, warnings):
+def health(run_started, last_date, prices, expected, macro, mk, fc, fund, warnings, problems=None):
     today = dt.date.today()
     lag = np.busday_count(pd.Timestamp(last_date).date(), today, weekmask="Sun Mon Tue Wed Thu") if last_date else None
     checks = []
@@ -75,6 +75,8 @@ def health(run_started, last_date, prices, expected, macro, mk, fc, fund, warnin
     add("أسعار الأسهم", lag is not None and lag <= 2, f"آخر سعر بتاريخ {last_date}" + ("" if lag is None or lag <= 2 else f"، يعني متأخر {lag} أيام تداول"))
     missing = sorted(set(expected) - set(prices))
     add("تغطية الأسهم", len(missing) <= len(expected) * .15, f"{len(prices)} سهم من {len(expected)}" + (f". ناقص: {', '.join(missing[:12])}" if missing else ""))
+    bad = problems or {}
+    add("أسهم سعرها محتاج مراجعة", len(bad) <= max(3, len(prices) * .15), ("مستبعدة من الترشيحات: " + "، ".join(sorted(bad)[:12])) if bad else "مفيش")
     add("الذهب والدولار والبترول", bool(macro) and len(macro) >= 4, f"اتحمّل {len(macro or {})} من 5")
     src = (mk or {}).get("source")
     rlag = np.busday_count(pd.Timestamp(src["date"]).date(), today, weekmask="Sun Mon Tue Wed Thu") if src else None

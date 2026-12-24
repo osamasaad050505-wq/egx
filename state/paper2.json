@@ -1,0 +1,15 @@
+{
+ "start": "2026-12-23",
+ "cash": 100000,
+ "capital": 100000,
+ "positions": {},
+ "orders": {},
+ "history": [
+  {
+   "date": "2026-12-23",
+   "equity": 100000
+  }
+ ],
+ "trades": [],
+ "levels": {}
+}

@@ -131,13 +131,21 @@ def state(i, name, params, stop_k):
 
 
 def daily_returns(i, st, cost):
-    held = st.shift().fillna(0.0)            # trade on next day
-    r = i.c.pct_change().fillna(0.0) * held - cost * held.diff().abs().fillna(0.0)
+    """Signal after today's close -> the order fills at the NEXT open (both ways)."""
+    held = st.shift().fillna(0.0)
+    was = held.shift().fillna(0.0)
+    pc = i.c.shift()
+    o = i.df.Open.where(i.df.Open > 0).fillna(pc)
+    enter, leave = (held > 0) & (was == 0), (held == 0) & (was > 0)
+    r = (i.c / pc - 1).where(held > 0, 0.0)
+    r = r.mask(enter, i.c / o - 1).mask(leave, o / pc - 1).fillna(0.0)
+    r = r - cost * (enter | leave)
     return r, held
 
 
 def trade_list(r, held):
-    ids = (held.diff().fillna(held) > 0).cumsum() * (held > 0)
+    active = (held > 0) | (held.shift().fillna(0) > 0)       # the exit day (sold at the open) belongs to the trade
+    ids = (held.diff().fillna(held) > 0).cumsum() * active
     t = (1 + r[ids > 0]).groupby(ids[ids > 0]).prod() - 1
     return t.values
 
@@ -147,12 +155,13 @@ def metrics(r, trades=None, exposure=None):
     if len(r) < 20:
         return None
     eq = (1 + r).cumprod()
-    yrs = len(r) / 250
+    yrs = max((r.index[-1] - r.index[0]).days / 365.25, .05) if isinstance(r.index, pd.DatetimeIndex) else len(r) / 250
+    ppy = len(r) / yrs                       # 250 for daily bars, 52 for weekly ones
     cagr = eq.iloc[-1] ** (1 / yrs) - 1 if eq.iloc[-1] > 0 else -1
     dd = float((eq / eq.cummax() - 1).min())
     sd = r.std()
     m = {"cagr": cagr, "total": eq.iloc[-1] - 1, "maxdd": dd,
-         "sharpe": (r.mean() / sd * np.sqrt(250)) if sd > 0 else 0.0}
+         "sharpe": (r.mean() / sd * np.sqrt(ppy)) if sd > 0 else 0.0}
     if trades is not None:
         t = np.asarray(trades)
         m.update(trades=len(t), win=float((t > 0).mean()) if len(t) else 0.0,
@@ -176,7 +185,7 @@ def portfolio_run(inds, name, params, cost, stop_k, start=None, end=None):
         return None
     R = pd.concat(R, axis=1).fillna(0.0)
     H = pd.concat(H, axis=1).fillna(0.0)
-    n = H.sum(axis=1)
+    n = ((H > 0) | (H.shift().fillna(0) > 0)).sum(axis=1)
     port = (R.sum(axis=1) / n.where(n > 0, 1.0))
     return metrics(port, T, float(H.values.mean())), port
 
@@ -186,12 +195,16 @@ def buy_hold(inds, start=None, end=None):
     return metrics(R.mean(axis=1).fillna(0.0))
 
 
-def walk_forward(inds, cost, stop_k, test_days, log=print):
-    """Pick best params per strategy on the training period, then score on unseen last `test_days`."""
+def walk_forward(inds, cost, stop_k, test_days, log=print, allowed=None, bank=.1885):
+    """Three separate periods, so the final number is honest:
+    1) training: settings of every strategy   2) selection: which strategies are good enough
+    3) test: the last `test_days`, used ONLY for reporting. Nothing is chosen by looking at it."""
     dates = sorted(set().union(*[i.c.index for i in inds.values()]))
-    split = dates[-test_days] if len(dates) > test_days + 300 else dates[len(dates) // 2]
-    train_end = dates[dates.index(split) - 1]
-    rows = []
+    k = test_days if len(dates) > 2 * test_days + 250 else len(dates) // 4
+    split, val0 = dates[-k], dates[-2 * k]
+    train_end, val_end = dates[-2 * k - 1], dates[-k - 1]
+    bval, btest = buy_hold(inds, start=val0, end=val_end), buy_hold(inds, start=split)
+    rows, ports = [], {}
     for name, (_, label, space) in STRATS.items():
         best, best_p = None, None
         for p in grid(space):
@@ -200,12 +213,26 @@ def walk_forward(inds, cost, stop_k, test_days, log=print):
                 best, best_p = res[0], p
         if best is None:
             continue
+        val = portfolio_run(inds, name, best_p, cost, stop_k, start=val0, end=val_end)
         test = portfolio_run(inds, name, best_p, cost, stop_k, start=split)
-        if not test or not test[0]:
+        if not val or not val[0] or not test or not test[0]:
             continue
-        rows.append({"name": name, "label": label, "params": best_p, "train": best, "test": test[0],
+        ports[name] = test[1]
+        rows.append({"name": name, "label": label, "params": best_p, "train": best, "val": val[0], "test": test[0],
+                     "ok": bool(val[0]["total"] > 0 and bval and val[0]["score"] > bval["score"]),
                      "equity": [round(x, 4) for x in (1 + test[1]).cumprod().iloc[::5].tolist()]})
-        log(f"  {label}: تدريب {best['cagr']:.1%} سنوياً | اختبار {test[0]['cagr']:.1%}")
-    rows.sort(key=lambda x: x["test"]["score"], reverse=True)
-    return {"split": str(split.date()), "strategies": rows,
-            "bench_train": buy_hold(inds, end=train_end), "bench_test": buy_hold(inds, start=split)}
+        log(f"  {label}: تدريب {best['cagr']:.1%} | اختيار {val[0]['cagr']:.1%} | اختبار {test[0]['cagr']:.1%} سنوياً")
+    rows.sort(key=lambda x: x["val"]["score"], reverse=True)
+    used = [r for r in rows if r["ok"] and (allowed is None or r["name"] in allowed)][:3]
+    for r in rows:
+        r["used"] = r in used
+    proof = dict(ok=False, n=len(used), ret=None, dd=None, bench=(btest or {}).get("total"), bench_dd=(btest or {}).get("maxdd"),
+                 bank=None, start=str(split.date()))
+    proof["bank"] = (1 + bank) ** ((dates[-1] - split).days / 365) - 1
+    if used:
+        m = metrics(pd.concat([ports[r["name"]] for r in used], axis=1).fillna(0).mean(axis=1))
+        if m:
+            m["score"] = m["cagr"] / max(-m["maxdd"], .05)
+            proof.update(ret=m["total"], dd=m["maxdd"],
+                         ok=bool(btest and m["total"] > proof["bank"] and m["score"] > btest["cagr"] / max(-btest["maxdd"], .05)))
+    return {"v": 2, "split": str(split.date()), "strategies": rows, "proof": proof, "bench_val": bval, "bench_test": btest}

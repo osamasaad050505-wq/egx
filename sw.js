@@ -1,5 +1,5 @@
 // بورصتي — service worker: network first, falls back to the last saved copy when offline
-const C = 'borsati-v3';
+const C = 'borsati-v5';
 const CORE = ['./', 'index.html', 'manifest.json', 'icon-192.png', 'icon-512.png', 'meta.json', 'app.enc', 'vault.enc'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => Promise.all(CORE.map(u => c.add(u).catch(() => {}))))); self.skipWaiting() });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== C).map(k => caches.delete(k))))); self.clients.claim() });

@@ -112,7 +112,9 @@ details summary{cursor:pointer;color:var(--acc);font-size:14px;margin-top:6px}
 // ---------- small helpers ----------
 const $ = s => document.querySelector(s);
 const esc = x => String(x ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const N = (x, d = 2) => x == null || isNaN(x) ? '—' : `<span class="num">${Number(x).toLocaleString('en-US', {minimumFractionDigits: d, maximumFractionDigits: d})}</span>`;
+const pxd = v => { v = Math.abs(v); return v < 1 ? 4 : v < 10 ? 3 : 2 };
+const px = v => v == null || isNaN(v) ? '—' : (+v).toFixed(pxd(+v));      // 0.082 must not become 0.08
+const N = (x, d = x == null || isNaN(x) || !+x ? 2 : pxd(+x)) => x == null || isNaN(x) ? '—' : `<span class="num">${Number(x).toLocaleString('en-US', {minimumFractionDigits: d, maximumFractionDigits: d})}</span>`;
 const P = (x, sign = true) => x == null || isNaN(x) ? '—' : `<span class="num ${sign ? (x > 0 ? 'up' : x < 0 ? 'dn' : '') : ''}">${sign && x > 0 ? '+' : ''}${(x * 100).toFixed(1)}%</span>`;
 const LS = {get: k => { try { return localStorage.getItem(k) } catch { return null } }, set: (k, v) => { try { localStorage.setItem(k, v) } catch {} }, del: k => { try { localStorage.removeItem(k) } catch {} }};
 const toast = (t, ms = 2600) => { const e = $('#toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => e.style.display = 'none', ms) };
@@ -223,7 +225,7 @@ async function mutateVault(fn, msg) {
   const j = await r.json();
   const v = await decryptEnv(atob(j.content.replace(/\n/g, '')));
   fn(v);
-  const body = {message: msg, content: btoa(await encryptEnv(v)), sha: j.sha, branch: 'main'};
+  const body = {message: 'update', content: btoa(await encryptEnv(v)), sha: j.sha, branch: 'main'};
   const w = await api('contents/vault.enc', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   if (!w.ok) throw new Error('الحفظ فشل (' + w.status + ')');
   VAULT = v; return v;
@@ -234,10 +236,10 @@ async function runNow(silent) {
   if (!silent) toast(r.ok ? 'بدأ التحديث. افتح التطبيق تاني بعد حوالي 5 دقايق.' : 'التحديث مبدأش. اتأكد إن صلاحيات المفتاح فيها Actions.');
 }
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` };
-function vBuy(v, s, q, p) {
+function vBuy(v, s, q, p, stop) {
   const x = v.portfolio.find(a => a.symbol === s);
-  if (x) { const t = x.qty + q; x.buy_price = +((x.qty * x.buy_price + q * p) / t).toFixed(4); x.qty = t }
-  else v.portfolio.push({symbol: s, qty: q, buy_price: p, buy_date: today()});
+  if (x) { const t = x.qty + q; x.buy_price = +((x.qty * x.buy_price + q * p) / t).toFixed(6); x.qty = t }
+  else v.portfolio.push({symbol: s, qty: q, buy_price: p, buy_date: today(), ...(stop ? {stop} : {})});
   (v.journal ||= []).push({date: today(), type: 'buy', symbol: s, qty: q, price: p});
 }
 function vSell(v, s, q, p) {
@@ -260,7 +262,7 @@ const TABS = [['home', 'الرئيسية'], ['mine', 'أسهمي'], ['learn', '�
 const SCREENS = {home: ['الرئيسية', 'home'], mine: ['أسهمي', 'mine'], learn: ['اتعلّم', 'learn'], more: ['المزيد', 'more'],
   today: ['النهارده بالتفصيل', 'home'], market: ['السوق', 'home'], ops: ['الفرص', 'home'], pf: ['أسهمي', 'mine'], set: ['الإعدادات', 'more'],
   recs: ['قيّم توصية', 'more'], notes: ['ملاحظاتي', 'more'], lab: ['معمل الاستراتيجيات', 'more'], zakat: ['حاسبة الزكاة', 'more'],
-  divs: ['التوزيعات (الكوبونات)', 'more'], ipos: ['الاكتتابات', 'more']};
+  divs: ['التوزيعات (الكوبونات)', 'more'], ipos: ['الاكتتابات', 'more'], guide: ['إزاي أستخدم التطبيق', 'home']};
 $('#nav').innerHTML = TABS.map(([k, t]) => `<button data-t="${k}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[k]}</svg>${t}</button>`).join('');
 $('#nav').addEventListener('click', e => { const b = e.target.closest('button'); if (b) go(b.dataset.t) });
 let TAB = 'home', MODE = null;
@@ -281,13 +283,22 @@ function go(t, push = true) {
   $('#title').textContent = title;
   $('#asof').textContent = `آخر تحديث للأسعار: ${DATA.date}` + (DATA.demo ? ' (بيانات تجريبية)' : '');
   const back = TABS.some(x => x[0] === t) || t === 'pf' ? '' : `<button class="link" data-back="${parent === 'home' ? 'home' : parent}" style="margin-bottom:6px">→ رجوع</button>`;
-  $('#view').innerHTML = `<div class="screen">${back}${R[t]()}</div>`; window.scrollTo(0, 0);
+  $('#view').innerHTML = `<div class="screen">${back}${R[t]()}</div>`; if (t === 'guide') guideStock(true); window.scrollTo(0, 0);
 }
 $('#refreshBtn').addEventListener('click', async () => { try { DATA = await decryptEnv(await getText('app.enc')); go(TAB); toast('اتحدث') } catch { toast('مقدرتش أحدّث') } });
 
 // ---------- screens ----------
-const KIND = {buy: 'اشتري', sell: 'بيع', watch: 'خلي بالك', wait: 'استنى', ok: 'تمام'};
+const KIND = {check: 'راجع', buy: 'اشتري', sell: 'بيع', watch: 'خلي بالك', wait: 'استنى', ok: 'تمام'};
 const portfolio = () => (VAULT?.portfolio || []).map(p => ({...p, ...(DATA.portfolio.find(x => x.symbol === p.symbol && x.qty === p.qty && x.buy_price === p.buy_price) || DATA.portfolio.find(x => x.symbol === p.symbol) || {}), qty: p.qty, buy_price: p.buy_price}));
+const heldAnalysis = () => { const pf = (VAULT?.portfolio || []).filter(p => p.qty > 0), cash = +(VAULT?.settings?.cash ?? mineLoad().cash) || 0;
+  const tot = pf.reduce((a, p) => a + p.qty * (stockOf(p.symbol)?.close || p.buy_price), cash) || 1;
+  return pf.map(p => analyzeHolding({symbol: p.symbol, qty: +p.qty, buy_price: +p.buy_price}, tot)) };
+// today's to-do: your stocks (live from what you own now) + the daily plan for everything else
+const planNow = () => { const held = new Set((VAULT?.portfolio || []).map(p => p.symbol)), before = new Set(DATA.portfolio.map(p => p.symbol));
+  if (!VAULT) return DATA.plan;
+  const mine = heldAnalysis().filter(a => a.st && ['sell', 'trim', 'check'].includes(a.verdict)).map(a => ({kind: {sell: 'sell', trim: 'watch', check: 'check'}[a.verdict], symbol: a.st.symbol, text: `${a.st.name}: ${a.title}. ${a.act}`}));
+  const rest = DATA.plan.filter(x => x.kind !== 'ok' && !(x.symbol && (held.has(x.symbol) || before.has(x.symbol))));
+  return [...mine.sort((a, b) => (b.kind === 'sell') - (a.kind === 'sell')), ...rest, ...(held.size && !mine.length ? [{kind: 'ok', symbol: null, text: 'أسهمك مفيش فيها حاجة مطلوبة النهارده.'}] : [])] };
 const R = {};
 R.today = () => {
   const d = DATA, pp = d.paper, rg = d.regime;
@@ -301,7 +312,7 @@ R.today = () => {
   ${DATA.mine?.changes?.length ? `<button data-mine="1" style="all:unset;display:block;cursor:pointer">${changesHtml()}</button>` : ''}
   ${DATA.forecast?.stress && DATA.forecast.stress.level !== 'عادي' ? stressCard(DATA.forecast.stress, true) : ''}
   <h2>تعمل إيه النهارده؟</h2>
-  ${d.plan.map(x => `<div class="step ${x.kind}"><span class="dot"></span><div><b>${KIND[x.kind]}</b><br>${esc(x.text)}
+  ${planNow().map(x => `<div class="step ${x.kind === 'check' ? 'watch' : x.kind}"><span class="dot"></span><div><b>${KIND[x.kind]}</b><br>${esc(x.text)}
      ${x.symbol && x.kind === 'buy' ? `<div class="row2" style="margin-top:8px"><button class="ghost" data-why="${esc(x.symbol)}">ليه؟</button><button class="ghost" data-check="${esc(x.symbol)}">افحص</button><button data-buy="${esc(x.symbol)}">اشتريته</button></div>` : ''}
      ${x.symbol && x.kind === 'sell' ? `<div class="row2" style="margin-top:8px"><button class="red" data-sell="${esc(x.symbol)}">بعته</button></div>` : ''}</div></div>`).join('')}
   <h2>هل البورصة أحسن من شهادة البنك؟</h2>
@@ -332,7 +343,9 @@ function spark(v) {
 }
 
 R.pf = () => {
-  const pf = portfolio(), d = DATA.discipline;
+  const an = Object.fromEntries(heldAnalysis().map(a => [a.h.symbol, a])), d = DATA.discipline;
+  const pf = portfolio().map(p => { const a = an[p.symbol]; if (!a?.st) return p;
+    return {...p, name: a.st.name, close: a.st.close, stop: a.newStop, target: a.target, done: a.lv.done, pnl: a.pl, pnl_pct: a.pnl, alert: `${a.title}. ${a.act}`, level: {sell: 'sell', trim: 'watch', check: 'watch'}[a.verdict] || 'ok'} });
   const tot = pf.reduce((a, p) => a + (p.pnl || 0), 0);
   return `
   <button data-mine="1" class="card hero" style="display:block;width:100%;text-align:start;padding:16px;margin-bottom:12px"><span class="mut">جديد</span><b style="font-size:22px">لو كنت مكاني</b><span class="sm" style="color:#fff">سجّل أسهمك والسيولة اللي معاك، وأقولك كنت هعمل إيه بالظبط ←</span></button>
@@ -343,9 +356,9 @@ R.pf = () => {
   ${pf.length ? pf.map(p => `<div class="card pick ${p.level === 'sell' ? 'sell' : p.level === 'watch' ? 'watch' : ''}">
      <div class="row"><a href="${TV(p.symbol)}"><h3>${esc(p.name || p.symbol)} <small class="mut">${esc(p.symbol)}</small></h3></a>${P(p.pnl_pct)}</div>
      <div class="lv"><div><small>الكمية</small>${N(p.qty, 0)}</div><div><small>اشتريت بـ</small>${N(p.buy_price)}</div><div><small>دلوقتي</small>${N(p.close)}</div></div>
-     <div class="lv"><div><small>سعر الحماية</small>${N(p.stop)}</div><div><small>الهدف</small>${N(p.target)}</div><div><small>ربح/خسارة</small>${N(p.pnl, 0)}</div></div>
+     <div class="lv"><div><small>سعر الحماية</small>${N(p.stop)}</div><div><small>الهدف</small>${p.done ? 'اتباع جزء' : N(p.target)}</div><div><small>ربح/خسارة</small>${N(p.pnl, 0)}</div></div>
      <p class="sm" style="margin:0">${esc(p.alert || 'هيتحلل في التحديث الجاي.')}</p>
-     <div class="row2" style="margin-top:8px"><button class="ghost" data-live="${esc(p.symbol)}">⚡ السعر اتغير؟</button><button class="ghost" data-calc="${esc(p.symbol)}">احسب المتوسط</button><button class="${p.level === 'sell' ? 'red' : 'ghost'}" data-sell="${esc(p.symbol)}">بعت</button></div></div>`).join('')
+     <div class="grid2" style="margin-top:8px"><button class="ghost" data-live="${esc(p.symbol)}">⚡ السعر اتغير؟</button><button class="ghost" data-calc="${esc(p.symbol)}">احسب المتوسط</button><button class="ghost" data-setstop="${esc(p.symbol)}">غيّر الحماية</button><button class="${p.level === 'sell' ? 'red' : 'ghost'}" data-sell="${esc(p.symbol)}">بعت</button></div></div>`).join('')
    : `<div class="card mut">محفظتك فاضية. لما تشتري سهم دوس «سجّل شراء». ولو لسه بتتعلم، تابع المحفظة الوهمية في صفحة «النهارده» الأول.</div>`}
   <h2>التزامك بسعر الحماية</h2>
   <div class="card">${d.score == null ? '<p class="mut" style="margin:0">لسه مفيش مواقف. كل ما سهم معاك ينزل تحت سعر الحماية، التطبيق هيسجل بعته في وقتها ولا لأ.</p>'
@@ -369,27 +382,35 @@ R.ops = () => {
   } else {
     const L = DATA.picks[MODE] || [];
     body = `<p class="mut">${MODE === 'swing' ? 'صفقات قصيرة بتاخد من كام يوم لأسبوعين، ومحتاجة متابعة يومية.' : 'صفقات بتاخد من كام أسبوع لكام شهر، ومش محتاج تتابعها كل يوم. وده الأنسب للمبتدئ.'}</p>
-    ${L.length ? L.map(pickCard).join('') : '<div class="card mut">مفيش فرص جديدة في الوضع ده النهارده.</div>'}`;
+    ${proofCard(MODE)}${L.length ? L.map(pickCard).join('') : '<div class="card mut">مفيش فرص جديدة في الوضع ده النهارده.</div>'}`;
   }
   return `<div class="row2" style="margin-bottom:12px"><button data-check="">افحص أي سهم بالنظام</button><button class="ghost" data-tm="">⏳ آلة الزمن</button></div><div class="seg">${segs.map(([k, t]) => `<button data-mode="${k}" class="${k === MODE ? 'on' : ''}">${t}</button>`).join('')}</div>
   ${body}
   <h2 class="pro">أقوى القطاعات</h2><div class="card pro">${DATA.sectors.slice(0, 8).map(s => `<div class="sr"><span>${esc(s.sector)}</span><div class="bar"><i style="width:${Math.round(s.strength * 100)}%"></i></div><span class="mut sm">${s.n} سهم</span></div>`).join('')}</div>
   <div class="pro">${MODE !== 'long' && MODE !== 'fc' ? stratCard(DATA.strategies[MODE]) : ''}</div>`;
 };
+const proofOf = m => DATA.strategies?.proof?.[m];
+function proofCard(m) {
+  const p = proofOf(m); if (!p) return '';
+  if (!p.n) return `<div class="step wait" style="display:block"><b>مفيش استراتيجية معدّية دلوقتي</b><p class="sm" style="margin:4px 0 0">ولا واحدة كانت أحسن من شراء السوق كله في فترة الاختيار، فالتطبيق مش هيرشح أسهم في الوضع ده.</p></div>`;
+  return `<div class="step ${p.ok ? 'buy' : 'watch'}" style="display:block"><b>${p.ok ? '✅ الاستراتيجيات عدّت اختبار آخر سنة' : '⚠️ للتدريب بس: معدّتش اختبار آخر سنة'}</b>
+   <div class="lv"><div><small>الاستراتيجيات</small>${P(p.ret)}</div><div><small>السوق كله</small>${P(p.bench)}</div><div><small>شهادة البنك</small>${P(p.bank)}</div></div>
+   <p class="sm" style="margin:0">من ${esc(p.start)}، بعد المصاريف. أكبر هبوط: ${P(p.dd)} للاستراتيجيات و${P(p.bench_dd)} للسوق. ${p.ok ? 'ده مش ضمان للي جاي.' : 'جرّبها بفلوس وهمية لحد ما تعدّي.'}</p></div>`;
+}
 function pickCard(x) {
   return `<div class="card pick"><div class="row"><a href="#" data-stock="${esc(x.symbol)}" onclick="return false"><h3>${esc(x.name)} <small class="mut">${esc(x.symbol)}</small></h3></a><span>${N(x.close)} ${P(x.chg)}</span></div>
    <div style="margin-top:4px"><span class="tag">${esc(x.sector)}</span>${x.sharia ? '<span class="tag">شريعة</span>' : ''}<span class="tag">${x.fresh === 0 ? 'إشارة النهارده' : 'من ' + x.fresh + (MODE === 'weekly' ? ' أسبوع' : ' يوم')}</span></div>
-   <div class="lv"><div><small>اشتري حوالي</small>${N(x.qty, 0)} سهم</div><div><small>بيع لو نزل تحت</small><span class="dn">${N(x.stop)}</span></div><div><small>الهدف</small><span class="up">${N(x.target)}</span></div></div>
+   <div class="lv"><div><small>اشتري حوالي</small>${x.qty ? N(x.qty, 0) + ' سهم' : '<span class="sm">اكتب رأس مالك في الإعدادات</span>'}</div><div><small>بيع لو نزل تحت</small><span class="dn">${N(x.stop)}</span></div><div><small>الهدف</small><span class="up">${N(x.target)}</span></div></div>
    <details><summary>ليه السهم ده؟</summary><ul class="why">${x.why.map(w => `<li>${esc(w)}</li>`).join('')}</ul></details>
    <button class="link" data-tm="${esc(x.symbol)}">⏳ آلة الزمن: حصل إيه قبل كده في وضع زي ده؟</button>
    <div class="row2" style="margin-top:8px"><a class="btn ghost" style="text-align:center;text-decoration:none;background:var(--accbg);color:var(--acc)" href="${TV(x.symbol)}">الشارت</a><button class="ghost" data-check="${esc(x.symbol)}">افحص</button><button data-buy="${esc(x.symbol)}">اشتريته</button></div></div>`;
 }
 function stratCard(L) {
   const mx = Math.max(...L.map(s => Math.abs(s.ret || 0)), .01);
-  return `<h2>مقارنة الاستراتيجيات</h2><p class="mut sm">كل الاستراتيجيات اتجربت على آخر سنة، من ${esc(DATA.strategies.split)}، على أسعار مشافتهاش وهي بتتظبط. والتطبيق بيعيد الترتيب ده لوحده كل أسبوع.</p>
-  <div class="card">${L.map(s => `<div class="sr" style="grid-template-columns:9em minmax(0,1fr) 4em"><span class="sm">${s.bench ? '<i>' + esc(s.label) + '</i>' : esc(s.label)}</span>
+  return `<h2>مقارنة الاستراتيجيات</h2><p class="mut sm">كل استراتيجية اتظبطت على السنين القديمة، واتختارت من السنة اللي قبل الأخيرة، والأرقام دي من آخر سنة بس (من ${esc(DATA.strategies.split)})، بعد المصاريف. الاختبار على الأسهم الموجودة النهارده، فالنتيجة الحقيقية ممكن تكون أقل.</p>
+  <div class="card">${L.map(s => `<div class="sr" style="grid-template-columns:9em minmax(0,1fr) 4em"><span class="sm">${s.used ? '✔ ' : ''}${s.bench ? '<i>' + esc(s.label) + '</i>' : esc(s.label)}</span>
     <div class="bar"><i style="width:${Math.max(2, Math.abs(s.ret || 0) / mx * 100)}%;background:${(s.ret || 0) >= 0 ? 'var(--up)' : 'var(--dn)'}"></i></div>${P(s.ret)}</div>`).join('')}
-  <p class="mut sm" style="margin:8px 0 0">مترتبة حسب المكسب مقارنة بأكبر هبوط حصل، يعني المكسب مع الأمان. أول 3 هما اللي التطبيق بيعتمد عليهم.</p></div>`;
+  <p class="mut sm" style="margin:8px 0 0">اللي عليها ✔ هي اللي التطبيق بيستخدمها دلوقتي.</p></div>`;
 }
 
 // ---------- course ----------
@@ -676,6 +697,8 @@ const MANUAL = [
   ['commit', 'هتلتزم تبيع لو السهم نزل تحت سعر الحماية؟', 'no', 'bad', 'من غير الالتزام ده، أي صفقة ممكن تتحول لخسارة كبيرة.']];
 function autoChecks(st) {
   const out = [], add = (t, s, x) => out.push([t, s, x]), rg = DATA.regime.name, mode = DATA.mode === 'swing' ? 'swing' : 'weekly';
+  if (st.problem) add('بيانات السهم', 'bad', st.problem);
+  if (DATA.market?.advice?.level === 'bad' && rg !== 'سوق ضعيف') add('خلاصة السوق', 'bad', 'الجو العام للسوق سلبي النهارده، فمتفتحش صفقات جديدة.');
   add('السوق العام', rg === 'سوق قوي' ? 'ok' : rg === 'سوق ضعيف' ? 'bad' : 'warn', `${rg}: ${Math.round(DATA.regime.b50 * 100)}% من الأسهم فوق متوسط 50 يوم.`);
   const si = DATA.sectors.findIndex(x => x.sector === st.sector), sn = DATA.sectors.length;
   add('القطاع', si < sn / 2 ? 'ok' : si >= sn * 2 / 3 ? 'warn' : 'ok', `قطاع ${st.sector} ترتيبه ${si + 1} من ${sn} في القوة.`);
@@ -688,7 +711,7 @@ function autoChecks(st) {
   add('التوقيت', chase || knife ? 'bad' : 'ok', chase ? `طالع بسرعة (RSI ${st.rsi.toFixed(0)}، و${(st.chg5 * 100).toFixed(0)}% في 5 أيام). متطاردوش، واستنى يهدى.` : knife ? 'نازل بقوة وتحت متوسط 200. ده مش ارتداد مضمون.' : `RSI ${st.rsi.toFixed(0)}، يعني مش طالع زيادة عن اللزوم ولا منهار.`);
   if (st.volx != null) add('حجم التداول', st.volx >= 1.2 ? 'ok' : st.volx < .6 ? 'warn' : 'ok', st.volx >= 1.2 ? `الحجم النهارده ${st.volx.toFixed(1)} أضعاف المعتاد، يعني فيه اهتمام بالسهم.` : st.volx < .6 ? 'الحجم ضعيف، والحركة ممكن متكملش.' : 'الحجم طبيعي.');
   const dist = 1 - st.stop / st.close;
-  add('المخاطرة', dist <= .08 ? 'ok' : dist <= .12 ? 'warn' : 'bad', `سعر الحماية ${st.stop.toFixed(2)}، يعني لو غلطت هتخسر ${(dist * 100).toFixed(1)}% من السعر، وده حوالي ${Math.round(st.qty * (st.close - st.stop)).toLocaleString('en-US')} جنيه بالكمية المقترحة.`);
+  add('المخاطرة', dist <= .08 ? 'ok' : dist <= .12 ? 'warn' : 'bad', `سعر الحماية ${px(st.stop)}، يعني لو غلطت هتخسر ${(dist * 100).toFixed(1)}% من السعر، وده حوالي ${Math.round(st.qty * (st.close - st.stop)).toLocaleString('en-US')} جنيه بالكمية المقترحة.`);
   add('السيولة', st.liquid ? 'ok' : 'bad', st.liquid ? 'متوسط التداول اليومي كافي.' : 'تداوله ضعيف. ممكن متعرفش تبيعه وقت ما تحتاج.');
   const shOnly = (VAULT?.settings ?? DATA.settings)?.sharia_only;
   if (shOnly) add('الشريعة', st.sharia ? 'ok' : 'bad', st.sharia ? 'متوافق مع الشريعة حسب قايمتك.' : 'مش في قايمة الأسهم المتوافقة بتاعتك.');
@@ -730,8 +753,8 @@ function checkSheet(sym) {
       const half = warns.length >= 1, q = half ? Math.floor(st.qty / 2) : st.qty;
       h = `<div class="step buy"><span class="dot"></span><div><b>${half ? 'ممكن تدخل، بس بنص الكمية' : 'الدخول مناسب حسب نظامك'}</b>
         ${half ? `<p class="sm" style="margin:4px 0">علشان فيه نقطة ضعف: ${esc(warns.join('، '))}.</p>` : ''}
-        <div class="lv"><div><small>الكمية</small>${N(q, 0)}</div><div><small>أمر محدد بحوالي</small>${N(st.close)}</div><div><small>الحماية</small><span class="dn">${N(st.stop)}</span></div></div>
-        <p class="sm" style="margin:0">اكتب خطتك: هتبيع لو قفل تحت ${st.stop.toFixed(2)}، وهتبيع نص الكمية عند ${st.target.toFixed(2)} وترفع الحماية لسعر الشراء.</p>
+        <div class="lv"><div><small>الكمية</small>${q ? N(q, 0) : '<span class="sm">اكتب رأس مالك</span>'}</div><div><small>أمر محدد بحوالي</small>${N(st.close)}</div><div><small>الحماية</small><span class="dn">${N(st.stop)}</span></div></div>
+        <p class="sm" style="margin:0">اكتب خطتك: هتبيع لو قفل تحت ${px(st.stop)}، وهتبيع نص الكمية عند ${px(st.target)} وترفع الحماية لسعر الشراء.</p>
         <button class="ghost" data-live="${esc(st.symbol)}" style="margin-top:10px;width:100%;background:var(--wbg);color:var(--warn)">⚡ قبل ما تنفذ: اكتب السعر وعمق السعر دلوقتي</button>
         <button data-buy="${esc(st.symbol)}" style="margin-top:8px;width:100%">نفذتها؟ سجّل الشراء</button></div></div>`;
     }
@@ -847,6 +870,17 @@ function mineLoad() {
 function mineSaveLocal() { LS.set('mine', JSON.stringify(MINE)) }
 const stockOf = s => DATA.stocks.find(x => x.symbol === s);
 
+// fixed stop/target written down by the daily analysis (never recalculated from today's price)
+function levelOf(h) {
+  const st = stockOf(h.symbol), v = (VAULT?.portfolio || []).find(p => p.symbol === h.symbol), l = DATA.mine?.levels?.[h.symbol];
+  const own = v?.stop ? +v.stop : null, buy = +h.buy_price, c = st.close, seen = l && v && l.since === v.buy_date;
+  if (seen && (own ?? null) === (l.user ?? null)) {
+    const split = l.split && l.split.qty === +h.qty && l.split.buy === buy ? l.split : null;
+    return {stop: l.stop, target: l.target, hitStop: l.hit_stop, hitTarget: l.hit_target, done: !!(l.tq && +h.qty < l.tq), split};
+  }
+  const stop = own || (seen ? l.stop : st.stop);
+  return {stop, target: seen ? l.target : Math.max(buy + 2 * Math.max(0, buy - stop), c + (c - stop > 0 && buy + 2 * (buy - stop) <= c ? 2 * (c - stop) : 0)), hitStop: c <= stop ? DATA.date : null, hitTarget: null, done: false, split: null, fresh: !seen};
+}
 function analyzeHolding(h, total) {
   const st = stockOf(h.symbol);
   if (!st) return {h, verdict: 'unknown', title: 'مفيش بيانات', why: ['السهم ده مش في قايمة الأسهم اللي التطبيق بيتابعها.'], act: 'ضيفه في ملف symbols.csv علشان يتحلل.'};
@@ -858,27 +892,27 @@ function analyzeHolding(h, total) {
   why.push(`أقوى من ${Math.round(st.rs * 100)}% من السوق في 3 شهور، وRSI ${st.rsi.toFixed(0)}.`);
   { const fp = DATA.forecast?.ok && DATA.forecast.probs?.[h.symbol]; if (fp) why.push(`النموذج الإحصائي: احتمال صعوده الشهر الجاي ${Math.round(fp[0] * 100)}%، واحتمال نزوله ${Math.round(fp[1] * 100)}%.`) }
   if (sig != null) why.push(`استراتيجيات التطبيق لسه بتقول احتفظ/اشتري (من ${sig} ${DATA.mode === 'swing' ? 'يوم' : 'أسبوع'}).`);
-  let newStop = st.stop;
-  if (pnl > 0 && c - h.buy_price >= riskDist && st.stop < h.buy_price) newStop = h.buy_price;   // move to breakeven after 1R
-  R.newStop = Math.max(st.stop, newStop);
-  if (c <= st.stop) Object.assign(R, {verdict: 'sell', title: 'بيع كله', act: `السعر ${c.toFixed(2)} كسر سعر الحماية ${st.stop.toFixed(2)}. كنت هبيعه في أول جلسة بأمر محدد قريب من السعر، ومش هستنى يرجع.`});
-  else if (c >= st.target * .995 || (st.rsi > 75 && pnl > .15)) Object.assign(R, {verdict: 'trim', title: 'بيع نص الكمية وخد مكسب', sellQty: Math.floor(h.qty / 2),
-    act: `كنت هبيع ${Math.floor(h.qty / 2).toLocaleString('en-US')} سهم دلوقتي علشان أضمن المكسب، وأرفع الحماية للباقي لـ${Math.max(R.newStop, h.buy_price).toFixed(2)}، وأسيبه يكمل.`});
-  else if (score <= 1 && !st.above50) Object.assign(R, pnl < 0 ? {verdict: 'sell', title: 'خفف أو اخرج', act: `السهم ضعيف وإنت خسران ${(Math.abs(pnl) * 100).toFixed(1)}%. كنت هخرج منه وأحط الفلوس في سهم أقوى، بدل ما أستنى "يرجع". ولو مصمم تستنى، يبقى أقصاك سعر الحماية ${st.stop.toFixed(2)}.`}
-    : {verdict: 'trim', title: 'خفف واحمي المكسب', sellQty: Math.floor(h.qty / 2), act: `الاتجاه ضعف وإنت كسبان. كنت هبيع النص، وأرفع الحماية للباقي لـ${Math.max(R.newStop, h.buy_price).toFixed(2)}.`});
+  const lv = levelOf(h); R.newStop = lv.stop; R.target = lv.target; R.lv = lv;
+  if (lv.split) Object.assign(R, {verdict: 'check', title: 'راجع الكمية والسعر', act: 'سعر السهم اتغير بسبب تجزئة أو توزيع أسهم. عدّل الكمية ومتوسط السعر هنا زي ما هما في برنامج السمسرة، وبعدها النصيحة هترجع.'});
+  else if (st.problem) Object.assign(R, {verdict: 'check', title: 'راجعه بنفسك', act: st.problem});
+  else if (lv.hitStop) Object.assign(R, {verdict: 'sell', title: 'بيع كله', act: `قفل تحت سعر الحماية ${px(lv.stop)} (يوم ${lv.hitStop}). القاعدة: يتباع في أول جلسة بأمر محدد قريب من السعر. قارن السعر ببرنامج السمسرة الأول.`});
+  else if (!lv.done && (lv.hitTarget || (st.rsi > 75 && pnl > .15))) Object.assign(R, {verdict: 'trim', title: 'بيع نص الكمية وخد مكسب', sellQty: Math.floor(h.qty / 2),
+    act: `${lv.hitTarget ? `وصل الهدف ${px(lv.target)}` : 'طلع كتير بسرعة'}. كنت هبيع ${Math.floor(h.qty / 2).toLocaleString('en-US')} سهم علشان أضمن جزء من المكسب، وحماية الباقي عند ${px(lv.stop)}.`});
+  else if (score <= 1 && !st.above50 && (pnl < 0 || !lv.done)) Object.assign(R, pnl < 0 ? {verdict: 'sell', title: 'خفف أو اخرج', act: `السهم ضعيف وإنت خسران ${(Math.abs(pnl) * 100).toFixed(1)}%. كنت هخرج منه وأحط الفلوس في سهم أقوى، بدل ما أستنى "يرجع". ولو مصمم تستنى، يبقى أقصاك سعر الحماية ${px(st.stop)}.`}
+    : {verdict: 'trim', title: 'خفف واحمي المكسب', sellQty: Math.floor(h.qty / 2), act: `الاتجاه ضعف وإنت كسبان. كنت هبيع النص، وحماية الباقي عند ${px(R.newStop)}.`});
   else if (w > maxW * 1.5) {
     const cut = Math.floor((val - maxW * total) / c);
     Object.assign(R, {verdict: 'trim', title: 'خفف التركيز', sellQty: cut,
-      act: `السهم ده ${Math.round(w * 100)}% من فلوسك، وده خطر لو حصله خبر سيء. كنت هبيع حوالي ${cut.toLocaleString('en-US')} سهم علشان يرجع لـ${Math.round(maxW * 100)}%، وأحط الحماية للباقي عند ${R.newStop.toFixed(2)}.`});
+      act: `السهم ده ${Math.round(w * 100)}% من فلوسك، وده خطر لو حصله خبر سيء. كنت هبيع حوالي ${cut.toLocaleString('en-US')} سهم علشان يرجع لـ${Math.round(maxW * 100)}%، وأحط الحماية للباقي عند ${px(R.newStop)}.`});
   }
   else if (score >= 3 && sig != null && sig <= 2 && pnl >= 0 && w < maxW * .9) {
     const room = Math.floor((maxW * total - val) / c);
     Object.assign(R, {verdict: 'add', title: 'احتفظ، وممكن تزود', addQty: room,
-      act: `السهم قوي وفيه إشارة جديدة، وإنت كسبان. كنت هزود لحد ${room.toLocaleString('en-US')} سهم كحد أقصى، علشان ميعدّيش ${Math.round(maxW * 100)}% من فلوسك، وأحط الحماية للكل عند ${R.newStop.toFixed(2)}.`});
+      act: `السهم قوي وفيه إشارة جديدة، وإنت كسبان. كنت هزود لحد ${room.toLocaleString('en-US')} سهم كحد أقصى، علشان ميعدّيش ${Math.round(maxW * 100)}% من فلوسك، وأحط الحماية للكل عند ${px(R.newStop)}.`});
   }
-  else Object.assign(R, {verdict: 'hold', title: R.newStop > st.stop ? 'احتفظ وارفع الحماية' : 'احتفظ',
-    act: pnl < 0 ? `اصبر عليه طول ما هو فوق ${R.newStop.toFixed(2)}. ومتزودش وهو خسران علشان تنزّل المتوسط، لأن ده من أكبر أخطاء المبتدئين.`
-      : `سيبه يكمل، وحط الحماية عند ${R.newStop.toFixed(2)}${R.newStop >= h.buy_price ? '، وكده الصفقة بقت مضمونة من غير خسارة' : ''}. والهدف الجاي ${st.target.toFixed(2)}.`});
+  else Object.assign(R, {verdict: 'hold', title: 'احتفظ',
+    act: pnl < 0 ? `اصبر عليه طول ما هو فوق ${px(R.newStop)}. ومتزودش وهو خسران علشان تنزّل المتوسط، لأن ده من أكبر أخطاء المبتدئين.`
+      : `سيبه يكمل، وحط الحماية عند ${px(R.newStop)}${R.newStop >= h.buy_price ? '، يعني لو اتباع عندها مش هتخسر من سعر شرائك' : ''}. ${lv.done ? 'وبعت جزء قبل كده، فسيب الباقي مع الحماية.' : `والهدف ${px(lv.target)}.`}`});
   { const fc_ = fundCheck(st); if (fc_) why.push('أرقام الشركة: ' + fc_[1]) }
   if (w > maxW * 1.3 && R.verdict !== 'sell') why.push(`⚠️ السهم ده ${Math.round(w * 100)}% من فلوسك، وده أكتر من اللازم. لو وقع، هيأثر عليك جامد.`);
   R.why = why;
@@ -892,6 +926,7 @@ function cashPlan(cash, total, heldSet, pre = 0) {
     .filter((x, i, a) => a.findIndex(y => y.symbol === x.symbol) === i && !heldSet.has(x.symbol) && x.fresh <= 2 && (!shOnly || x.sharia))
     .map(x => ({x, st: stockOf(x.symbol)})).filter(o => o.st).map(o => ({...o, chk: autoChecks(o.st)}))
     .filter(o => !o.chk.some(c => c[1] === 'bad')).sort((a, b) => b.chk.filter(c => c[1] === 'ok').length - a.chk.filter(c => c[1] === 'ok').length);
+  if (!proofOf(DATA.mode === 'swing' ? 'swing' : 'weekly')?.ok) cands.length = 0;       // unproven strategies never get real money
   let budget = cash * deploy - pre; const buys = [], maxW = 1 / (DATA.cfg.max_positions || 5), riskPct = DATA.cfg.risk || .01;
   for (const o of cands) {
     if (budget < 1000 || buys.length >= 3) break;
@@ -912,7 +947,7 @@ function netOf(r) { const st = stockOf(r.symbol), c = st?.close ?? r.buy_price, 
 function swapsFor(A, held) {
   const shOnly = (VAULT?.settings ?? DATA.settings)?.sharia_only, out = [];
   A.filter(a => a.st && (a.verdict === 'sell' || (a.verdict === 'trim' && a.score <= 1) || (a.verdict === 'hold' && a.score <= 1))).forEach(a => {
-    const pool = DATA.stocks.filter(x => !held.has(x.symbol) && (x.sw != null || x.wk != null) && x.rs >= .6 && x.above200 && (!shOnly || x.sharia))
+    const pool = DATA.stocks.filter(x => proofOf(DATA.mode === 'swing' ? 'swing' : 'weekly')?.ok && DATA.market?.advice?.level !== 'bad' && !x.problem && !held.has(x.symbol) && (x.sw != null || x.wk != null) && x.rs >= .6 && x.above200 && (!shOnly || x.sharia))
       .map(x => ({x, chk: autoChecks(x)})).filter(o => !o.chk.some(c => c[1] === 'bad'))
       .sort((p, q) => (q.x.sector === a.st.sector) - (p.x.sector === a.st.sector) || q.x.rs - p.x.rs);
     if (pool[0]) out.push({from: a, to: pool[0].x, same: pool[0].x.sector === a.st.sector});
@@ -961,16 +996,17 @@ function mineReport() {
   let pre = 0, bud = (+m.cash || 0) * (lvl === 'good' ? .8 : lvl === 'mid' ? .4 : 0);
   A.filter(a => a.verdict === 'add').forEach(a => { let q = Math.min(a.addQty, Math.floor((bud - pre) / a.st.close)); if (lvl !== 'good') q = Math.floor(q / 2);
     a.useQty = q > 0 && q * a.st.close >= 1000 ? q : 0; pre += a.useQty * a.st.close;
-    if (!a.useQty) Object.assign(a, {verdict: 'hold', title: 'احتفظ', act: `السهم كويس، بس مفيش سيولة كفاية أو الجو مش مناسب للزيادة. سيبه، وحط الحماية عند ${a.newStop.toFixed(2)}.`}) });
+    if (!a.useQty) Object.assign(a, {verdict: 'hold', title: 'احتفظ', act: `السهم كويس، بس مفيش سيولة كفاية أو الجو مش مناسب للزيادة. سيبه، وحط الحماية عند ${px(a.newStop)}.`}) });
   const cp = cashPlan(+m.cash || 0, total, new Set(rows.map(r => r.symbol)), pre);
   const NT = rows.map(netOf), pl = NT.reduce((a, x) => a + x.net, 0), gross = NT.reduce((a, x) => a + x.gross, 0), fees = NT.reduce((a, x) => a + x.fees, 0), divs = NT.reduce((a, x) => a + x.div, 0), rate = (VAULT?.settings?.bank_rate ?? DATA.settings?.bank_rate ?? .1885);
   const secs = {}; A.forEach(a => { if (a.st) secs[a.st.sector] = (secs[a.st.sector] || 0) + a.val });
   const bigSec = Object.entries(secs).find(([, v]) => v / total > .4);
-  const VC = {sell: 'sell', trim: 'watch', add: 'buy', hold: 'ok', unknown: 'wait'};
+  const VC = {check: 'watch', sell: 'sell', trim: 'watch', add: 'buy', hold: 'ok', unknown: 'wait'};
   const me = [];
-  A.filter(a => a.verdict === 'sell').forEach(a => me.push(`هبيع <strong>${esc(a.st.name)}</strong> ${a.st.close <= a.st.stop ? 'فورًا، لأنه كسر سعر الحماية' : 'لأنه ضعيف ومش هستنى يرجع'}.`));
+  A.filter(a => a.verdict === 'sell').forEach(a => me.push(`هبيع <strong>${esc(a.st.name)}</strong> ${a.lv?.hitStop ? 'في أول جلسة، لأنه قفل تحت سعر الحماية' : 'لأنه ضعيف ومش هستنى يرجع'}.`));
   A.filter(a => a.verdict === 'trim').forEach(a => me.push(a.title === 'خفف التركيز' ? `هبيع جزء من <strong>${esc(a.st.name)}</strong> (حوالي ${a.sellQty.toLocaleString('en-US')} سهم) علشان فلوسي متبقاش متركزة فيه.` : `هبيع نص <strong>${esc(a.st.name)}</strong> وآخد المكسب، وأسيب الباقي بحماية أعلى.`));
   A.filter(a => a.verdict === 'add').forEach(a => me.push(`هزود في <strong>${esc(a.st.name)}</strong> حوالي ${a.useQty.toLocaleString('en-US')} سهم (${Math.round(a.useQty * a.st.close).toLocaleString('en-US')} جنيه من السيولة)، علشان قوي وكسبان.`));
+  A.filter(a => a.verdict === 'check').forEach(a => me.push(`هراجع <strong>${esc(a.st.name)}</strong> بنفسي الأول، لأن بياناته محتاجة تأكيد.`));
   const holds = A.filter(a => a.verdict === 'hold'); if (holds.length) me.push(`هحتفظ بـ${holds.map(a => '<strong>' + esc(a.st.name) + '</strong>').join(' و')}، وأحط الحماية زي ما هو مكتوب تحت.`);
   if (cp.buys.length) me.push(`من السيولة، هستخدم حوالي <strong>${Math.round(cp.used).toLocaleString('en-US')}</strong> جنيه في ${cp.buys.map(b => esc(b.st.name)).join(' و')}${cp.adv !== 'good' ? '، وبنص الكمية علشان السوق مش في أحسن حالاته' : ''}.`);
   if (+m.cash > 0) me.push(cp.adv === 'bad' ? `مش هشتري حاجة جديدة دلوقتي علشان الجو سلبي. والـ<strong>${Math.round(+m.cash).toLocaleString('en-US')}</strong> جنيه هحطهم في حاجة بعائد زي الشهادة (${(rate * 100).toFixed(1)}% في السنة) لحد ما السوق يتحسن.`
@@ -989,7 +1025,7 @@ function mineReport() {
      <div class="row2" style="justify-content:space-between;align-items:baseline"><b>${esc(a.st.name)} <small class="mut">${esc(a.st.symbol)}</small></b>${P(a.pnl)}</div>
      <div class="sm mut">${N(a.h.qty, 0)} سهم · اشتريت بـ${N(a.h.buy_price)} · دلوقتي ${N(a.st.close)} · صافي ${(n => `${n >= 0 ? 'كسبان' : 'خسران'} ${N(Math.abs(n), 0)}`)(netOf(a.h).net)} جنيه بعد العمولات${netOf(a.h).div ? ' والتوزيعات' : ''} · ${Math.round(a.w * 100)}% من فلوسك</div>
      <h3 style="margin:8px 0 4px">${esc(a.title)}</h3><p class="sm" style="margin:0">${esc(a.act)}${a.verdict === 'add' ? ` <b>اقتراحي: ${a.useQty.toLocaleString('en-US')} سهم دلوقتي.</b>` : ''}</p>
-     <div class="lv"><div><small>الحماية</small><span class="dn">${N(a.newStop)}</span></div><div><small>الهدف</small><span class="up">${N(a.st.target)}</span></div><div><small>RSI</small>${N(a.st.rsi, 0)}</div></div>
+     <div class="lv"><div><small>الحماية</small><span class="dn">${N(a.newStop)}</span></div><div><small>الهدف</small><span class="up">${N(a.target)}</span></div><div><small>RSI</small>${N(a.st.rsi, 0)}</div></div>
      <details><summary>ليه؟</summary><ul class="why">${a.why.map(w => `<li>${esc(w)}</li>`).join('')}</ul></details><button class="link" data-tm="${esc(a.st.symbol)}">⏳ آلة الزمن</button><button class="link" data-live="${esc(a.st.symbol)}">${['sell', 'trim', 'add'].includes(a.verdict) ? '⚡ قبل ما تنفذ: اكتب السعر وعمق السعر' : '⚡ السعر اتغير في الجلسة؟'}</button>
      <div class="row2" style="margin-top:6px"><a class="btn ghost" style="text-align:center;text-decoration:none;background:var(--accbg);color:var(--acc)" href="${TV(a.st.symbol)}">الشارت</a>${a.verdict === 'sell' || a.verdict === 'trim' ? `<button class="red" data-sell="${esc(a.st.symbol)}">سجّل البيع</button>` : ''}${a.verdict === 'add' ? `<button data-buy="${esc(a.st.symbol)}">سجّل الزيادة</button>` : ''}</div></div>`
     : `<div class="step wait"><span class="dot"></span><div><b>${esc(a.h.symbol)}</b><br>${esc(a.act)}</div></div>`).join('')}
@@ -998,7 +1034,7 @@ function mineReport() {
      <div class="lv"><div><small>اشتري</small>${N(b.q, 0)} سهم</div><div><small>بحوالي</small>${N(b.st.close)}</div><div><small>هتدفع</small>${N(b.cost, 0)}</div></div>
      <p class="sm" style="margin:0">لو غلطت هتخسر حوالي <span class="dn">${N(b.risk, 0)}</span> جنيه (عند ${N(b.st.stop)})، ولو وصل الهدف هتكسب حوالي <span class="up">${N(b.gain, 0)}</span> جنيه.</p>
      <div class="row2" style="margin-top:8px"><button class="ghost" data-check="${esc(b.st.symbol)}">افحصه الأول</button><button data-buy="${esc(b.st.symbol)}">اشتريته</button></div></div>`).join('')
-     : `<div class="card mut sm">${cp.adv === 'bad' ? 'الجو العام سلبي، فمفيش شراء جديد النهارده.' : 'مفيش فرصة النهارده عدّت كل شروط النظام. استنى، والكاش ده هو اللي هيخليك تلحق الفرصة الجاية.'}</div>`}` : ''}
+     : `<div class="card mut sm">${cp.adv === 'bad' ? 'الجو العام سلبي، فمفيش شراء جديد النهارده.' : (proofOf(DATA.mode === 'swing' ? 'swing' : 'weekly')?.ok ? 'مفيش فرصة النهارده عدّت كل شروط النظام.' : 'الاستراتيجيات لسه معدّتش اختبار آخر سنة، فمش هرشح شراء بفلوس حقيقية.') + ' استنى، والكاش ده هو اللي هيخليك تلحق الفرصة الجاية.'}</div>`}` : ''}
   ${(sw => sw.length ? `<h2>بدّل ده بده</h2>${sw.map(o => `<div class="step buy" style="display:block"><b>بدّل ${esc(o.from.st.name)} ← ${esc(o.to.name)}</b>
      <p class="sm" style="margin:4px 0">${esc(o.from.st.name)} ضعيف، وفلوسك فيه ممكن تشتغل أحسن في ${esc(o.to.name)}${o.same ? ' من نفس القطاع' : ` (قطاع ${esc(o.to.sector)})`}. ده أقوى من ${Math.round(o.to.rs * 100)}% من السوق، واتجاهه طالع، وعليه إشارة دخول.</p>
      <div class="row2"><button class="ghost" data-check="${esc(o.to.symbol)}">افحص ${esc(o.to.name)}</button><a class="btn ghost" style="text-align:center;text-decoration:none;background:var(--accbg);color:var(--acc)" href="${TV(o.to.symbol)}">الشارت</a></div></div>`).join('')}` : '')(swapsFor(A, new Set(rows.map(r => r.symbol))))}
@@ -1009,12 +1045,12 @@ function mineReport() {
 function mineSheet() {
   const m = mineLoad();
   const rowsHtml = () => m.rows.map((r, i) => `<div class="card" style="padding:10px;margin-bottom:6px"><div class="row2" style="justify-content:space-between"><b>${esc(stockOf(r.symbol)?.name || r.symbol)}</b><button class="link" data-mdel="${i}">مسح</button></div>
-    <div class="grid2"><div><label>الكمية</label><input type="number" inputmode="numeric" data-mq="${i}" value="${r.qty}"></div><div><label>اشتريت بكام (المتوسط)</label><input type="number" step="0.01" inputmode="decimal" data-mp="${i}" value="${r.buy_price}"></div></div>
+    <div class="grid2"><div><label>الكمية</label><input type="number" inputmode="numeric" data-mq="${i}" value="${r.qty}"></div><div><label>اشتريت بكام (المتوسط)</label><input type="number" step="any" inputmode="decimal" data-mp="${i}" value="${r.buy_price}"></div></div>
     <label>توزيعات استلمتها من السهم ده (جنيه، اختياري)</label><input type="number" inputmode="numeric" data-mdv="${i}" value="${r.div ?? ''}" placeholder="${DATA.mine?.divs?.[r.symbol] ? 'التطبيق لقى ' + Math.round(DATA.mine.divs[r.symbol] * r.qty) : 'اتركه فاضي'}"></div>`).join('');
   sheet(`<h2 style="margin-top:0">لو كنت مكاني</h2><p class="mut sm">اكتب الأسهم اللي معاك وبكام اشتريتها، والسيولة اللي معاك، وأنا هقولك كسبان ولا خسران، وكنت هعمل إيه لو كنت مكانك.</p>
    <div id="mRows">${rowsHtml()}</div>
    <div class="card" style="padding:10px"><b class="sm">ضيف سهم</b><select id="mS">${symOpts('')}</select>
-    <div class="grid2"><div><label for="mQ">الكمية</label><input id="mQ" type="number" inputmode="numeric"></div><div><label for="mP">سعر الشراء</label><input id="mP" type="number" step="0.01" inputmode="decimal"></div></div>
+    <div class="grid2"><div><label for="mQ">الكمية</label><input id="mQ" type="number" inputmode="numeric"></div><div><label for="mP">سعر الشراء</label><input id="mP" type="number" step="any" inputmode="decimal"></div></div>
     <button class="ghost" id="mAdd" style="width:100%;margin-top:8px">+ ضيف</button></div>
    <label for="mCash">معاك سيولة (كاش) كام؟</label><input id="mCash" type="number" inputmode="numeric" value="${m.cash || ''}">
    <div class="row2" style="margin-top:12px"><button id="mGo">احسبلي وانصحني</button><button class="ghost" data-close="1">قفل</button></div>
@@ -1023,12 +1059,12 @@ function mineSheet() {
   const run = async () => {
     sync(); $('#mOut').innerHTML = mineReport();
     if (TOKEN) mutateVault(v => { v.settings.cash = m.cash; const keep = new Map(v.portfolio.map(p => [p.symbol, p]));
-      v.portfolio = m.rows.filter(r => r.qty > 0 && r.buy_price > 0).map(r => ({symbol: r.symbol, qty: r.qty, buy_price: r.buy_price, buy_date: keep.get(r.symbol)?.buy_date || today(), ...(r.div != null ? {div: r.div} : {})})) }, 'mine').catch(() => {});
+      v.portfolio = m.rows.filter(r => r.qty > 0 && r.buy_price > 0).map(r => ({...(keep.get(r.symbol) || {}), symbol: r.symbol, qty: r.qty, buy_price: r.buy_price, buy_date: keep.get(r.symbol)?.buy_date || today(), ...(r.div != null ? {div: r.div} : {})})) }, 'mine').catch(() => {});
   };
   $('#mAdd').addEventListener('click', () => { sync(); const s = $('#mS').value, q = +$('#mQ').value, p = +$('#mP').value;
     if (!s || !(q > 0) || !(p > 0)) return toast('اختار السهم واكتب الكمية والسعر');
     const ex = m.rows.find(r => r.symbol === s);
-    if (ex) { const t = ex.qty + q; ex.buy_price = +((ex.qty * ex.buy_price + q * p) / t).toFixed(4); ex.qty = t } else m.rows.push({symbol: s, qty: q, buy_price: p});
+    if (ex) { const t = ex.qty + q; ex.buy_price = +((ex.qty * ex.buy_price + q * p) / t).toFixed(6); ex.qty = t } else m.rows.push({symbol: s, qty: q, buy_price: p});
     $('#mRows').innerHTML = rowsHtml(); $('#mQ').value = $('#mP').value = ''; run() });
   $('#mRows').addEventListener('click', e => { const d = e.target.dataset.mdel; if (d !== undefined) { sync(); m.rows.splice(+d, 1); $('#mRows').innerHTML = rowsHtml(); run() } });
   $('#mGo').addEventListener('click', run);
@@ -1314,11 +1350,11 @@ function practiceSheet() {
   sheet(`<h2 style="margin-top:0">محفظة التدريب</h2><p class="sm mut" style="margin:0">معاك ${p.capital.toLocaleString('en-US')} جنيه وهمي، وإنت اللي بتختار بنفسك. وبتشتري وتبيع بسعر آخر إغلاق. الهدف إنك تتعلم وتقارن نفسك بالتطبيق والسوق.</p>
    <div class="grid2" style="margin-top:10px"><div class="stat"><span>قيمتها</span><b>${N(val, 0)}</b>${P(ret)}</div><div class="stat"><span>كاش</span><b>${N(p.cash, 0)}</b><span>${p.start ? 'من ' + esc(p.start) : 'لسه مبدأتش'}</span></div></div>
    ${p.start ? `<div class="card list" style="margin-top:10px"><div><span>إنت</span>${P(ret)}</div>${appRet != null ? `<div><span>نصايح التطبيق في نفس المدة</span>${P(appRet)}</div>` : ''}${egxRet != null ? `<div><span>EGX30 في نفس المدة</span>${P(egxRet)}</div>` : ''}</div>` : ''}
-   ${p.pos.map((x, i) => { const c = stockOf(x.symbol)?.close ?? x.price; return `<div class="card" style="padding:10px"><div class="row2" style="justify-content:space-between"><b>${esc(stockOf(x.symbol)?.name || x.symbol)}</b>${P(c / x.price - 1)}</div><div class="sm mut">${x.qty} سهم بـ${x.price.toFixed(2)} · دلوقتي ${c.toFixed(2)}</div><button class="ghost" data-psell="${i}" style="margin-top:6px;width:100%">بيع (بسعر ${c.toFixed(2)})</button></div>` }).join('')}
+   ${p.pos.map((x, i) => { const c = stockOf(x.symbol)?.close ?? x.price; return `<div class="card" style="padding:10px"><div class="row2" style="justify-content:space-between"><b>${esc(stockOf(x.symbol)?.name || x.symbol)}</b>${P(c / x.price - 1)}</div><div class="sm mut">${x.qty} سهم بـ${px(x.price)} · دلوقتي ${px(c)}</div><button class="ghost" data-psell="${i}" style="margin-top:6px;width:100%">بيع (بسعر ${px(c)})</button></div>` }).join('')}
    <div class="card" style="padding:10px"><b class="sm">شراء تدريبي</b><select id="prS">${symOpts('')}</select>
     <label for="prQ">الكمية</label><input id="prQ" type="number" inputmode="numeric"><p class="sm mut" id="prC"></p><button id="prB" style="width:100%">اشتري</button></div>
    <div class="row2"><button class="ghost" data-pres="1">ابدأ من الأول</button><button class="ghost" data-close="1">قفل</button></div>`);
-  const upd = () => { const c = stockOf($('#prS').value)?.close || 0, q = +$('#prQ').value || 0; $('#prC').textContent = q ? `التكلفة حوالي ${Math.round(c * q * (1 + FEE())).toLocaleString('en-US')} جنيه بالعمولة` : `السعر ${c.toFixed(2)}` };
+  const upd = () => { const c = stockOf($('#prS').value)?.close || 0, q = +$('#prQ').value || 0; $('#prC').textContent = q ? `التكلفة حوالي ${Math.round(c * q * (1 + FEE())).toLocaleString('en-US')} جنيه بالعمولة` : `السعر ${px(c)}` };
   $('#prS').addEventListener('change', upd); $('#prQ').addEventListener('input', upd); upd();
   $('#prB').addEventListener('click', () => { const s = $('#prS').value, q = +$('#prQ').value, c = stockOf(s)?.close; if (!(q > 0) || !c) return toast('اكتب الكمية');
     const cost = q * c * (1 + FEE()); if (cost > p.cash) return toast('الكاش مش كفاية');
@@ -1364,24 +1400,23 @@ function addEventSheet() {
 function liveAdvice(st, p, h) {
   const c = st.close, a = st.atr || c * .02, mv = p - c, k = mv / a, pct = p / c - 1, out = {lines: [], level: 'ok'};
   const say = (lvl, title, text) => { out.title ||= title; out.level = out.level === 'sell' ? 'sell' : lvl; out.lines.push(text) };
-  const norm = `الحركة الطبيعية للسهم ده في يوم حوالي ${a.toFixed(2)} جنيه (${(a / c * 100).toFixed(1)}%)، والحركة دلوقتي ${Math.abs(k).toFixed(1)} من حركته الطبيعية.`;
+  const norm = `الحركة الطبيعية للسهم ده في يوم حوالي ${px(a)} جنيه (${(a / c * 100).toFixed(1)}%)، والحركة دلوقتي ${Math.abs(k).toFixed(1)} من حركته الطبيعية.`;
   if (h) {
-    let stop = st.stop; const pnlPrev = c / h.buy_price - 1;
-    if (pnlPrev > 0 && c - h.buy_price >= c - st.stop && st.stop < h.buy_price) stop = h.buy_price;
-    out.stop = stop;
-    if (p <= stop - a) say('sell', 'اخرج دلوقتي، متستناش الإغلاق', `السعر ${p.toFixed(2)} نزل تحت سعر الحماية ${stop.toFixed(2)} بأكتر من حركة يوم كاملة. ده غالبًا مش نزول عادي، وغالبًا وراه خبر أو بيع كبير. المحترف بيخرج هنا ومبيستناش، علشان الخسارة متكبرش.`);
-    else if (p <= stop) say('watch', 'السعر تحت الحماية: القرار على الإغلاق', `السعر ${p.toFixed(2)} تحت سعر الحماية ${stop.toFixed(2)} بشوية. القاعدة: لو **قفل** تحت ${stop.toFixed(2)}، بيع أول الجلسة الجاية، أو آخر الجلسة دي لو فاضل وقت قليل. ولو رجع فوقه قبل الإغلاق، كمّل عادي. ولو نزل لحد ${(stop - a).toFixed(2)} في أي وقت، اخرج فورًا.`);
-    else if (p >= st.target) say('trim', 'وصل الهدف: بيع النص دلوقتي', `السعر ${p.toFixed(2)} وصل الهدف ${st.target.toFixed(2)}. بيع نص الكمية (حوالي ${Math.floor(h.qty / 2)} سهم) بأمر محدد قريب من السعر ده، وارفع الحماية للباقي لـ${Math.max(stop, h.buy_price).toFixed(2)}، وسيبه يكمل.`);
+    const lv = levelOf({symbol: st.symbol, ...h}), stop = lv.stop, target = lv.target;
+    out.stop = stop; out.target = target;
+    if (p <= stop - a) say('sell', 'اخرج دلوقتي، متستناش الإغلاق', `السعر ${px(p)} نزل تحت سعر الحماية ${px(stop)} بأكتر من حركة يوم كاملة. ده غالبًا مش نزول عادي، وغالبًا وراه خبر أو بيع كبير. المحترف بيخرج هنا ومبيستناش، علشان الخسارة متكبرش.`);
+    else if (p <= stop) say('watch', 'السعر تحت الحماية: القرار على الإغلاق', `السعر ${px(p)} تحت سعر الحماية ${px(stop)} بشوية. القاعدة: لو **قفل** تحت ${px(stop)}، بيع أول الجلسة الجاية، أو آخر الجلسة دي لو فاضل وقت قليل. ولو رجع فوقه قبل الإغلاق، كمّل عادي. ولو نزل لحد ${px(stop - a)} في أي وقت، اخرج فورًا.`);
+    else if (!lv.done && p >= target) say('trim', 'وصل الهدف: بيع النص دلوقتي', `السعر ${px(p)} وصل الهدف ${px(target)}. بيع نص الكمية (حوالي ${Math.floor(h.qty / 2)} سهم) بأمر محدد قريب من السعر ده، وارفع الحماية للباقي لـ${px(Math.max(stop, h.buy_price))}، وسيبه يكمل.`);
     else if (k >= 2) say('trim', 'طلوع قوي غير عادي', `${norm} الطلوع ده أكبر من الطبيعي. متشتريش زيادة دلوقتي، لأن الشراء بعد قفزة كبيرة بيبقى غالي. ` + (p / h.buy_price - 1 > .15 ? `ومكسبك دلوقتي ${((p / h.buy_price - 1) * 100).toFixed(0)}%، فبيع جزء صغير يبقى قرار محترم.` : 'سيبه، وارفع الحماية بعد الإغلاق.'));
-    else if (k <= -1.5) say('watch', 'نزول أكبر من الطبيعي، بس لسه فوق الحماية', `${norm} متبيعش من الخوف، لأن سعر الحماية ${stop.toFixed(2)} لسه بعيد ${((p / stop - 1) * 100).toFixed(1)}%. بس شوف أخبار الشركة دلوقتي. لو فيه خبر سيء عن الشركة نفسها، الخروج المبكر يبقى منطقي.`);
-    else say('ok', 'حركة عادية، متعملش حاجة', `${norm} دي تقلبات عادية جوه الجلسة. خطتك زي ما هي: الحماية ${stop.toFixed(2)}، والهدف ${st.target.toFixed(2)}.`);
+    else if (k <= -1.5) say('watch', 'نزول أكبر من الطبيعي، بس لسه فوق الحماية', `${norm} متبيعش من الخوف، لأن سعر الحماية ${px(stop)} لسه بعيد ${((p / stop - 1) * 100).toFixed(1)}%. بس شوف أخبار الشركة دلوقتي. لو فيه خبر سيء عن الشركة نفسها، الخروج المبكر يبقى منطقي.`);
+    else say('ok', 'حركة عادية، متعملش حاجة', `${norm} دي تقلبات عادية جوه الجلسة. خطتك زي ما هي: الحماية ${px(stop)}، والهدف ${px(target)}.`);
     const f = FEE(), net = h.qty * p * (1 - f) - h.qty * h.buy_price * (1 + f);
     out.pnl = net; out.pnlPct = p / h.buy_price - 1;
   } else {
     const sig = DATA.mode === 'swing' ? st.sw : st.wk;
-    if (p > c + 1.5 * a) say('watch', 'متطاردوش', `السهم طالع ${(pct * 100).toFixed(1)}%، وده أكتر من حركته الطبيعية بكتير. لو اشتريت دلوقتي، سعر الحماية هيبقى بعيد والمخاطرة عالية. استنى يهدى، أو يرجع يختبر ${Math.max(c, st.hi20).toFixed(2)}.`);
-    else if (p < st.stop) say('watch', 'كسر مستوى مهم، استنى', `السعر ${p.toFixed(2)} تحت مستوى الحماية المحسوب ${st.stop.toFixed(2)}. يعني السهم ضعيف دلوقتي، فمتشتريش لحد ما يستقر.`);
-    else if (sig != null && Math.abs(k) <= .7) say('ok', 'لسه في نطاق خطة الدخول', `${norm} لو السهم عدّى من «افحص السهم»، ادخل بأمر محدد قريب من ${p.toFixed(2)}، بالكمية المقترحة ${st.qty}، والحماية عند ${st.stop.toFixed(2)}.`);
+    if (p > c + 1.5 * a) say('watch', 'متطاردوش', `السهم طالع ${(pct * 100).toFixed(1)}%، وده أكتر من حركته الطبيعية بكتير. لو اشتريت دلوقتي، سعر الحماية هيبقى بعيد والمخاطرة عالية. استنى يهدى، أو يرجع يختبر ${px(Math.max(c, st.hi20))}.`);
+    else if (p < st.stop) say('watch', 'كسر مستوى مهم، استنى', `السعر ${px(p)} تحت مستوى الحماية المحسوب ${px(st.stop)}. يعني السهم ضعيف دلوقتي، فمتشتريش لحد ما يستقر.`);
+    else if (sig != null && Math.abs(k) <= .7) say('ok', 'لسه في نطاق خطة الدخول', `${norm} لو السهم عدّى من «افحص السهم»، ادخل بأمر محدد قريب من ${px(p)}، ${st.qty ? `بالكمية المقترحة ${st.qty}` : 'واحسب الكمية من «إزاي أستخدم التطبيق»'}، والحماية عند ${px(st.stop)}.`);
     else say('ok', sig == null ? 'مفيش إشارة دخول حاليًا' : 'الحركة مش كبيرة', `${norm} ${sig == null ? 'استراتيجيات التطبيق مش شايفة نقطة دخول دلوقتي.' : 'اتبع النظام، وافحص السهم قبل ما تدخل.'}`);
   }
   const ctx = [];
@@ -1389,18 +1424,18 @@ function liveAdvice(st, p, h) {
   const fs = DATA.forecast?.stress; if (fs && fs.level !== 'عادي') ctx.push(`ضغط السوق: ${fs.level}، فخلي قراراتك أحذر.`);
   if (st.beta > 1.3) ctx.push(`السهم ده بيتحرك أعنف من السوق بحوالي ${st.beta.toFixed(1)} مرة، فالتقلب الكبير فيه طبيعي أكتر.`);
   eventsFor(st.symbol, 10).forEach(e => ctx.push(`موعد قريب: ${e.type} يوم ${e.date}. ده ممكن يفسر الحركة.`));
-  if (p > st.hi20) ctx.push(`السعر فوق أعلى سعر في آخر 20 يوم (${st.hi20.toFixed(2)})، يعني ممكن يكون اختراق. اتأكد إن الحجم كبير في تطبيق السمسرة.`);
-  if (p < st.lo20) ctx.push(`السعر تحت أقل سعر في آخر 20 يوم (${st.lo20.toFixed(2)})، يعني كسر دعم قريب.`);
+  if (p > st.hi20) ctx.push(`السعر فوق أعلى سعر في آخر 20 يوم (${px(st.hi20)})، يعني ممكن يكون اختراق. اتأكد إن الحجم كبير في تطبيق السمسرة.`);
+  if (p < st.lo20) ctx.push(`السعر تحت أقل سعر في آخر 20 يوم (${px(st.lo20)})، يعني كسر دعم قريب.`);
   out.ctx = ctx; out.move = {pct, k};
   return out;
 }
 function claudePrompt(st, p, h, adv) {
   const L = [`أنا مستثمر مبتدئ في البورصة المصرية. عاوز رأيك كمحلل فني محترف، وبكلام بسيط بالمصري، في سهم ${st.name} (${st.symbol}).`,
-    `السعر دلوقتي جوه الجلسة: ${p} جنيه. آخر إغلاق: ${st.close.toFixed(2)} (التغير ${(adv.move.pct * 100).toFixed(1)}%).`];
+    `السعر دلوقتي جوه الجلسة: ${p} جنيه. آخر إغلاق: ${px(st.close)} (التغير ${(adv.move.pct * 100).toFixed(1)}%).`];
   if (h) L.push(`معايا ${h.qty} سهم، ومتوسط سعر شرائي ${h.buy_price}. يعني ${adv.pnl >= 0 ? 'كسبان' : 'خسران'} حوالي ${Math.round(Math.abs(adv.pnl))} جنيه (${(adv.pnlPct * 100).toFixed(1)}%) بعد العمولات.`);
   else L.push('السهم مش معايا، وبفكر أشتريه.');
-  L.push(`سعر الحماية حسب نظامي: ${(adv.stop ?? st.stop).toFixed(2)}، والهدف ${st.target.toFixed(2)}. ومتوسط الحركة اليومية (ATR) ${(st.atr || 0).toFixed(2)}.`,
-    `مؤشرات آخر إغلاق: RSI ${st.rsi.toFixed(0)}، ${st.above50 ? 'فوق' : 'تحت'} متوسط 50 يوم، و${st.above200 ? 'فوق' : 'تحت'} متوسط 200 يوم، وأقوى من ${Math.round(st.rs * 100)}% من السوق في 3 شهور. وأعلى سعر في 20 يوم ${st.hi20.toFixed(2)}، وأقل سعر ${st.lo20.toFixed(2)}.`,
+  L.push(`سعر الحماية حسب نظامي: ${px((adv.stop ?? st.stop))}، والهدف ${px(adv.target ?? st.target)}. ومتوسط الحركة اليومية (ATR) ${px((st.atr || 0))}.`,
+    `مؤشرات آخر إغلاق: RSI ${st.rsi.toFixed(0)}، ${st.above50 ? 'فوق' : 'تحت'} متوسط 50 يوم، و${st.above200 ? 'فوق' : 'تحت'} متوسط 200 يوم، وأقوى من ${Math.round(st.rs * 100)}% من السوق في 3 شهور. وأعلى سعر في 20 يوم ${px(st.hi20)}، وأقل سعر ${px(st.lo20)}.`,
     `القطاع: ${st.sector}${st.f?.pe ? `، ومكرر الربحية ${st.f.pe.toFixed(1)}` : ''}. حالة السوق: ${DATA.regime?.name}${DATA.forecast?.stress ? `، وضغط السوق ${DATA.forecast.stress.level}` : ''}.`);
   const tv = tmVerdict(DATA.forecast?.tm?.[st.symbol]); if (tv) L.push(`تاريخيًا، في وضع شبه ده، السهم طلع في ${Math.round(tv.b.up21 * 100)}% من المرات في الشهر اللي بعده.`);
   L.push(`نصيحة التطبيق: ${adv.title}. ${adv.lines.join(' ').replace(/\*\*/g, '')}`, ...adv.ctx);
@@ -1417,8 +1452,8 @@ function liveSheet(sym) {
   const h = hv ? {qty: +hv.qty, buy_price: +hv.buy_price} : null;
   sheet(`<h2 style="margin-top:0">السعر اتغير دلوقتي؟</h2>
    <select id="lvS">${symOpts(sym)}</select>
-   <p class="sm mut" style="margin:8px 0">${h ? `معاك ${h.qty} سهم بمتوسط ${h.buy_price}. ` : 'السهم مش معاك. '}آخر إغلاق ${st.close.toFixed(2)}. اكتب السعر اللي شايفه دلوقتي في تطبيق شركة السمسرة.</p>
-   <label for="lvP">السعر دلوقتي</label><input id="lvP" type="number" step="0.01" inputmode="decimal" placeholder="${st.close.toFixed(2)}">
+   <p class="sm mut" style="margin:8px 0">${h ? `معاك ${h.qty} سهم بمتوسط ${h.buy_price}. ` : 'السهم مش معاك. '}آخر إغلاق ${px(st.close)}. اكتب السعر اللي شايفه دلوقتي في تطبيق شركة السمسرة.</p>
+   <label for="lvP">السعر دلوقتي</label><input id="lvP" type="number" step="any" inputmode="decimal" placeholder="${px(st.close)}">
    ${depthHtml()}
    <div id="lvOut" style="margin-top:12px"></div><button class="ghost" data-close="1" style="width:100%;margin-top:8px">قفل</button>`);
   $('#lvS').addEventListener('change', e => liveSheet(e.target.value));
@@ -1454,7 +1489,7 @@ function searchBox() {
 document.addEventListener('change', e => { if (e.target.id === 'q') { const s = findStock(e.target.value); if (s) { e.target.value = ''; stockSheet(s.symbol) } else toast('مش لاقي السهم ده') } });
 document.addEventListener('keydown', e => { if (e.target.id === 'q' && e.key === 'Enter') { const s = findStock(e.target.value); if (s) { e.target.value = ''; stockSheet(s.symbol) } } });
 R.home = () => {
-  const d = DATA, todo = (d.plan || []).filter(x => x.kind !== 'ok'), first = todo[0] || (d.plan || [])[0];
+  const d = DATA, pl = planNow(), todo = pl.filter(x => x.kind !== 'ok'), first = todo[0] || pl[0];
   const adv = d.market?.advice, rem = d.reminders || [];
   return `${staleBanner()}${searchBox()}
   <div class="card hero" style="${adv?.level === 'bad' ? 'background:var(--dn)' : adv?.level === 'mid' ? 'background:#8a6a00' : ''}">
@@ -1464,6 +1499,7 @@ R.home = () => {
    ${adv ? `<p class="sm" style="margin:6px 0 0;color:#ffffffdd">السوق: ${esc(adv.title)}</p>` : ''}</div>
   ${DATA.mine?.changes?.length ? `<button data-mine="1" style="all:unset;display:block;cursor:pointer;width:100%">${changesHtml()}</button>` : ''}
   ${rem.map(r => `<div class="card sm" style="border-inline-start:4px solid var(--warn)">⏰ ${esc(r.text)}</div>`).join('')}
+  <button data-go="guide" style="width:100%;margin:10px 0">🧭 إزاي أستخدم التطبيق: من البحث لحد البيع</button>
   <div class="tiles">
    <button class="tile" data-go="pf"><span class="ic">📈</span>عندي سهم<small>أسهمك، ونصايح «لو كنت مكاني»</small></button>
    <button class="tile" data-go="ops"><span class="ic">🛒</span>عاوز أشتري<small>الفرص، وافحص أي سهم</small></button>
@@ -1473,7 +1509,7 @@ R.home = () => {
   <button class="ghost" data-rec="" style="width:100%;margin-top:8px">🧾 جالك توصية؟ قيّمها</button>`;
 };
 R.more = () => {
-  const it = [['today', '📋', 'النهارده بالتفصيل'], ['market', '🌍', 'السوق'], ['ops', '🛒', 'الفرص'], ['recs', '🧾', 'قيّم توصية'], ['divs', '💰', 'التوزيعات'], ['ipos', '🆕', 'الاكتتابات'],
+  const it = [['guide', '🧭', 'إزاي أستخدمه'], ['today', '📋', 'النهارده بالتفصيل'], ['market', '🌍', 'السوق'], ['ops', '🛒', 'الفرص'], ['recs', '🧾', 'قيّم توصية'], ['divs', '💰', 'التوزيعات'], ['ipos', '🆕', 'الاكتتابات'],
     ['zakat', '🤲', 'حاسبة الزكاة'], ['notes', '📝', 'ملاحظاتي'], ['lab', '🧪', 'معمل الاستراتيجيات']];
   return `${searchBox()}<div class="grid3">${it.map(([k, ic, t]) => `<button class="mi" data-go="${k}"><span class="ic">${ic}</span>${t}</button>`).join('')}
    <button class="mi" data-prac="1"><span class="ic">🎯</span>محفظة التدريب</button><button class="mi" data-status="1"><span class="ic">🩺</span>حالة النظام</button><button class="mi" data-go="set"><span class="ic">⚙️</span>الإعدادات</button></div>
@@ -1493,11 +1529,12 @@ function stockSheet(sym) {
   if (h || mrow) {
     const hh = mrow || {qty: h.qty, buy_price: h.buy_price}, vals = portfolio().reduce((a, p) => a + p.qty * (stockOf(p.symbol)?.close || 0), 0) + (+mineLoad().cash || 0);
     const a = analyzeHolding({symbol: sym, qty: +hh.qty, buy_price: +hh.buy_price}, vals || 1);
-    head = `معاك: ${a.title}`; cls = {sell: 'sell', trim: 'watch', add: 'buy', hold: 'ok'}[a.verdict] || 'ok';
+    head = `معاك: ${a.title}`; cls = {sell: 'sell', trim: 'watch', add: 'buy', hold: 'ok', check: 'watch'}[a.verdict] || 'ok';
     head += `<p class="sm" style="margin:6px 0 0;font-weight:400">${esc(a.act)}</p>`;
   } else if (bad.length) { head = 'متدخلش دلوقتي'; cls = 'sell'; head += `<p class="sm" style="margin:6px 0 0;font-weight:400">${esc(bad[0][0])}: ${esc(bad[0][2])}</p>` }
   else if (warn.length >= 3) { head = 'استنى، مش أحسن وقت'; cls = 'watch'; head += `<p class="sm" style="margin:6px 0 0;font-weight:400">فيه ${warn.length} نقط ضعف. افحصه بالتفصيل.</p>` }
   else { head = (st.sw != null || st.wk != null) ? 'شكله كويس، افحصه قبل ما تدخل' : 'مفيش إشارة دخول دلوقتي'; cls = (st.sw != null || st.wk != null) ? 'buy' : 'ok' }
+  if (st.problem && !(h || mrow)) { head = `راجعه بنفسك<p class="sm" style="margin:6px 0 0;font-weight:400">${esc(st.problem)}</p>`; cls = 'watch' }
   const line = (ic, t) => `<div style="display:flex;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)"><span>${ic}</span><span class="sm">${t}</span></div>`;
   sheet(`<div class="row2" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">${esc(st.name)} <small class="mut">${esc(sym)}</small></h2><span>${N(st.close)} ${P(st.chg)}</span></div>
    <div><span class="tag">${esc(st.sector)}</span>${st.sharia ? '<span class="tag">شريعة</span>' : ''}${h ? '<span class="tag">معاك</span>' : ''}</div>
@@ -1516,6 +1553,7 @@ function stockSheet(sym) {
     <button data-check="${esc(sym)}">🔎 افحصه بالتفصيل</button><button class="ghost" data-live="${esc(sym)}">⚡ السعر اتغير؟</button>
     <button class="ghost" data-tm="${esc(sym)}">⏳ آلة الزمن</button><a class="btn ghost" style="text-align:center;text-decoration:none;background:var(--accbg);color:var(--acc)" href="${TV(sym)}">📈 الشارت</a>
     <button class="ghost" data-rec="${esc(sym)}">🧾 قيّم توصية عليه</button>${h ? `<button class="red" data-sell="${esc(sym)}">بعته</button>` : `<button class="ghost" data-buy="${esc(sym)}">اشتريته</button>`}</div>
+   <h3 style="margin:14px 0 6px">الأخبار</h3><div class="grid2">${linkBtns(sym)}</div>
    <button class="ghost" data-close="1" style="width:100%;margin-top:8px">قفل</button>`);
 }
 
@@ -1568,7 +1606,7 @@ function recEval(r) {
   if (up != null && dn) { const rp = reachProb(r.symbol, up, dn), rp20 = reachProb(r.symbol, up, dn, 20);
     if (rp) { add(rp.p >= .45 ? 'ok' : rp.p >= .3 ? 'warn' : 'bad', `تاريخيًا، السهم ده وصل لـ+${(rp.up * 100).toFixed(0)}% قبل −${(rp.dn * 100).toFixed(0)}% في <b>${Math.round(rp.p * 100)}%</b> من المرات خلال 3 شهور${rp20 ? `، وفي ${Math.round(rp20.p * 100)}% خلال شهر` : ''}${rp.days ? `. والمعتاد إنه بياخد حوالي ${rp.days} جلسة` : ''}.`, rp.p >= .45 ? 1 : rp.p >= .3 ? 0 : -1);
       out.ev = rp.p * up - (1 - rp.p) * dn } }
-  if (b > st.close * 1.05) add('warn', `سعر الشراء (${b}) أعلى من آخر إغلاق (${st.close.toFixed(2)}) بأكتر من 5%. يعني التوصية بتقولك تطارد السهم.`, -1);
+  if (b > st.close * 1.05) add('warn', `سعر الشراء (${b}) أعلى من آخر إغلاق (${px(st.close)}) بأكتر من 5%. يعني التوصية بتقولك تطارد السهم.`, -1);
   if (b < st.close * .9) add('warn', `سعر الشراء بعيد عن السعر الحالي بأكتر من 10%، فغالبًا مش هيتنفذ قريب.`, 0);
   const bads = autoChecks(st).filter(c => c[1] === 'bad');
   add(bads.length ? 'bad' : 'ok', bads.length ? `نظامك مش موافق: ${bads.map(x => x[0]).join('، ')}.` : 'نظامك مش لاقي علامات تحذير في السهم ده.', bads.length ? -1 : 1);
@@ -1581,16 +1619,16 @@ function recSheet(sym, edit) {
   sheet(`<h2 style="margin-top:0">قيّم توصية</h2>
    <label for="rSrc">مين قالها؟ (قناة، جروب، شخص)</label><input id="rSrc" list="rSrcL" value="${esc(r.source || '')}"><datalist id="rSrcL">${srcs.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
    <label for="rS">السهم</label><select id="rS">${symOpts(r.symbol)}</select>
-   <div class="grid2"><div><label for="rD">تاريخ التوصية</label><input id="rD" type="date" value="${esc(r.date)}"></div><div><label for="rB">اشتري عند</label><input id="rB" type="number" step="0.01" inputmode="decimal" value="${r.buy ?? ''}"></div>
-   <div><label for="rT1">الهدف الأول</label><input id="rT1" type="number" step="0.01" inputmode="decimal" value="${r.targets[0] ?? ''}"></div><div><label for="rT2">الهدف التاني (اختياري)</label><input id="rT2" type="number" step="0.01" inputmode="decimal" value="${r.targets[1] ?? ''}"></div>
-   <div><label for="rT3">الهدف التالت (اختياري)</label><input id="rT3" type="number" step="0.01" inputmode="decimal" value="${r.targets[2] ?? ''}"></div><div><label for="rSt">وقف الخسارة</label><input id="rSt" type="number" step="0.01" inputmode="decimal" value="${r.stop ?? ''}"></div></div>
+   <div class="grid2"><div><label for="rD">تاريخ التوصية</label><input id="rD" type="date" value="${esc(r.date)}"></div><div><label for="rB">اشتري عند</label><input id="rB" type="number" step="any" inputmode="decimal" value="${r.buy ?? ''}"></div>
+   <div><label for="rT1">الهدف الأول</label><input id="rT1" type="number" step="any" inputmode="decimal" value="${r.targets[0] ?? ''}"></div><div><label for="rT2">الهدف التاني (اختياري)</label><input id="rT2" type="number" step="any" inputmode="decimal" value="${r.targets[1] ?? ''}"></div>
+   <div><label for="rT3">الهدف التالت (اختياري)</label><input id="rT3" type="number" step="any" inputmode="decimal" value="${r.targets[2] ?? ''}"></div><div><label for="rSt">وقف الخسارة</label><input id="rSt" type="number" step="any" inputmode="decimal" value="${r.stop ?? ''}"></div></div>
    <label class="chk" style="border:0"><span>قال «اشتري دلوقتي» (مش لما يوصل لسعر معين)</span><input type="checkbox" id="rNow"${r.now ? ' checked' : ''}></label>
    <div id="rOut"></div>
    <div class="row2" style="margin-top:12px"><button id="rSave">احفظها وتابعها</button><button class="ghost" data-close="1">قفل</button></div>`);
   const read = () => ({...r, id: r.id || uid(), source: $('#rSrc').value.trim(), symbol: $('#rS').value, date: $('#rD').value || today(), buy: +$('#rB').value || null,
     targets: ['#rT1', '#rT2', '#rT3'].map(k => +$(k).value).filter(x => x > 0), stop: +$('#rSt').value || null, now: $('#rNow').checked});
   const show = () => { const x = read(), e = recEval(x), st = stockOf(x.symbol);
-    if (!e) return $('#rOut').innerHTML = st ? `<p class="sm mut">آخر إغلاق ${st.close.toFixed(2)}. اكتب سعر الشراء والهدف والوقف.</p>` : '';
+    if (!e) return $('#rOut').innerHTML = st ? `<p class="sm mut">آخر إغلاق ${px(st.close)}. اكتب سعر الشراء والهدف والوقف.</p>` : '';
     $('#rOut').innerHTML = `<div class="step ${e.level === 'good' ? 'buy' : e.level === 'mid' ? 'watch' : 'sell'}" style="display:block;margin-top:10px"><b>${e.title}</b>
      <ul class="why">${e.pts.map(([l, t]) => `<li>${l === 'ok' ? '✅' : l === 'warn' ? '⚠️' : '❌'} ${t}</li>`).join('')}</ul>
      ${e.ev != null ? `<p class="sm" style="margin:4px 0 0">القيمة المتوقعة للصفقة من تاريخ السهم: <b class="${e.ev >= 0 ? 'up' : 'dn'}">${e.ev >= 0 ? '+' : ''}${(e.ev * 100).toFixed(1)}%</b> في المتوسط${e.ev < 0 ? '، يعني على المدى الطويل التوصيات اللي زي دي بتخسّر' : ''}.</p>` : ''}</div>` };
@@ -1801,7 +1839,7 @@ R.divs = () => {
 document.addEventListener('change', async e => { if (e.target.id === 'dTax') { LS.set('div_tax', e.target.value); if (TOKEN) mutateVault(v => { v.settings.div_tax = +e.target.value }, 'tax').catch(() => {}); go('divs') } });
 function divAddSheet() {
   sheet(`<h2 style="margin-top:0">ضيف توزيع</h2><label>السهم</label><select id="daS">${symOpts('')}</select>
-   <div class="grid2"><div><label>قيمة الكوبون (جنيه)</label><input id="daA" type="number" step="0.01"></div><div><label>آخر يوم شراء</label><input id="daL" type="date"></div><div><label>تاريخ الاستحقاق</label><input id="daE" type="date"></div><div><label>تاريخ الصرف</label><input id="daP" type="date"></div></div>
+   <div class="grid2"><div><label>قيمة الكوبون (جنيه)</label><input id="daA" type="number" step="any"></div><div><label>آخر يوم شراء</label><input id="daL" type="date"></div><div><label>تاريخ الاستحقاق</label><input id="daE" type="date"></div><div><label>تاريخ الصرف</label><input id="daP" type="date"></div></div>
    <div class="row2" style="margin-top:12px"><button id="daGo">احفظ</button><button class="ghost" data-close="1">إلغاء</button></div>`);
   $('#daGo').addEventListener('click', async () => { const x = {symbol: $('#daS').value, amount: +$('#daA').value || null, last_buy: $('#daL').value || null, ex_date: $('#daE').value || null, pay_date: $('#daP').value || null};
     if (!x.amount) return toast('اكتب قيمة الكوبون'); await vput('divs_manual', L => [...L, x], 'div'); DATA.dividends.upcoming = [...(DATA.dividends.upcoming || []), {...x, src: 'إنت'}]; close(); go('divs') });
@@ -1813,10 +1851,10 @@ function ipoEval(x) {
   if (x.type === 'rights') {
     const st = stockOf(x.symbol); if (!st || !x.price || !x.ratio) return null;
     const P0 = st.close, S = +x.price, r = +x.ratio, terp = (P0 + r * S) / (1 + r), disc = 1 - S / P0, right = terp - S;
-    if (disc <= 0) return {lvl: 'bad', title: 'سعر الاكتتاب مش أرخص من السوق: متكتتبش', pts: [['bad', `سعر الاكتتاب ${S} أعلى من سعر السوق ${P0.toFixed(2)} أو زيه. يعني تقدر تشتري السهم من البورصة أرخص، ومفيش داعي تكتتب.`]]};
-    add('ok', `سعر الاكتتاب ${S} أرخص من سعر السوق ${P0.toFixed(2)} بـ${pct1(disc)}.`);
-    add('ok', `بعد الزيادة، السهم المفروض يوصل تقريبًا لـ<b>${terp.toFixed(2)}</b>، وقيمة حق الاكتتاب حوالي <b>${right.toFixed(2)}</b> جنيه للسهم الجديد.`);
-    add('warn', `لو معاك السهم ومعملتش أي حاجة، هتخسر حوالي <b>${(r * right).toFixed(2)}</b> جنيه في كل سهم معاك، وده نتيجة إن السعر هينزل. يعني يا تكتتب، يا تبيع حق الاكتتاب، ومتسيبهوش.`);
+    if (disc <= 0) return {lvl: 'bad', title: 'سعر الاكتتاب مش أرخص من السوق: متكتتبش', pts: [['bad', `سعر الاكتتاب ${S} أعلى من سعر السوق ${px(P0)} أو زيه. يعني تقدر تشتري السهم من البورصة أرخص، ومفيش داعي تكتتب.`]]};
+    add('ok', `سعر الاكتتاب ${S} أرخص من سعر السوق ${px(P0)} بـ${pct1(disc)}.`);
+    add('ok', `بعد الزيادة، السهم المفروض يوصل تقريبًا لـ<b>${px(terp)}</b>، وقيمة حق الاكتتاب حوالي <b>${px(right)}</b> جنيه للسهم الجديد.`);
+    add('warn', `لو معاك السهم ومعملتش أي حاجة، هتخسر حوالي <b>${px(r * right)}</b> جنيه في كل سهم معاك، وده نتيجة إن السعر هينزل. يعني يا تكتتب، يا تبيع حق الاكتتاب، ومتسيبهوش.`);
     const bads = autoChecks(st).filter(c => c[1] === 'bad');
     const lvl = disc <= 0 ? 'bad' : bads.length ? 'mid' : 'good';
     return {lvl, title: {good: 'اكتتب لو معاك فلوس، وإلا بيع حق الاكتتاب', mid: 'السهم ضعيف: الأحسن تبيع حق الاكتتاب', bad: 'سعر الاكتتاب مش أرخص من السوق: متكتتبش'}[lvl], pts};
@@ -1849,8 +1887,8 @@ function ipoAddSheet(type = 'ipo') {
   const secs = [...new Set(DATA.stocks.map(s => s.sector))];
   sheet(`<h2 style="margin-top:0">ضيف اكتتاب</h2><div class="seg"><button data-ity="ipo" class="${type === 'ipo' ? 'on' : ''}">طرح جديد</button><button data-ity="rights" class="${type === 'rights' ? 'on' : ''}">زيادة رأس مال</button></div>
    ${type === 'ipo' ? `<label>اسم الشركة</label><input id="iaN"><label>القطاع</label><select id="iaSec">${secs.map(s => `<option>${esc(s)}</option>`).join('')}</select>
-    <div class="grid2"><div><label>سعر الطرح</label><input id="iaP" type="number" step="0.01"></div><div><label>مكرر الربحية (لو معلن)</label><input id="iaPE" type="number" step="0.1"></div><div><label>التغطية (كام مرة، لو معلنة)</label><input id="iaC" type="number" step="0.1"></div><div><label>آخر يوم اكتتاب</label><input id="iaE" type="date"></div><div><label>أول يوم تداول</label><input id="iaL" type="date"></div></div>`
-    : `<label>السهم</label><select id="iaS">${symOpts('')}</select><div class="grid2"><div><label>سعر الاكتتاب</label><input id="iaP" type="number" step="0.01"></div><div><label>كام سهم جديد لكل سهم قديم</label><input id="iaR" type="number" step="0.01" placeholder="مثلًا 0.5"></div><div><label>آخر يوم اكتتاب</label><input id="iaE" type="date"></div></div>`}
+    <div class="grid2"><div><label>سعر الطرح</label><input id="iaP" type="number" step="any"></div><div><label>مكرر الربحية (لو معلن)</label><input id="iaPE" type="number" step="0.1"></div><div><label>التغطية (كام مرة، لو معلنة)</label><input id="iaC" type="number" step="0.1"></div><div><label>آخر يوم اكتتاب</label><input id="iaE" type="date"></div><div><label>أول يوم تداول</label><input id="iaL" type="date"></div></div>`
+    : `<label>السهم</label><select id="iaS">${symOpts('')}</select><div class="grid2"><div><label>سعر الاكتتاب</label><input id="iaP" type="number" step="any"></div><div><label>كام سهم جديد لكل سهم قديم</label><input id="iaR" type="number" step="any" placeholder="مثلًا 0.5"></div><div><label>آخر يوم اكتتاب</label><input id="iaE" type="date"></div></div>`}
    <div class="row2" style="margin-top:12px"><button id="iaGo">احفظ وقيّم</button><button class="ghost" data-close="1">إلغاء</button></div>`);
   document.querySelectorAll('[data-ity]').forEach(b => b.addEventListener('click', () => ipoAddSheet(b.dataset.ity)));
   $('#iaGo').addEventListener('click', async () => {
@@ -1885,7 +1923,7 @@ function depthAdvice(st, d, qty, side) {
   const {bid, ask, bidQ, askQ, vol} = d;
   if (bid > 0 && ask > 0 && ask >= bid) {
     const sp = (ask - bid) / ((ask + bid) / 2);
-    if (sp > .01) add('warn', `السبريد ${pct1(sp)}، وده كبير. ${side === 'sell' ? `متبيعش بأمر سوق. حط أمر بيع محدد قريب من ${ask.toFixed(2)}، أو بين ${bid.toFixed(2)} و${ask.toFixed(2)}.` : `متشتريش بأمر سوق. حط أمر شراء محدد عند ${bid.toFixed(2)} أو أعلى منه بشوية، بدل ما تدفع ${ask.toFixed(2)}.`}`);
+    if (sp > .01) add('warn', `السبريد ${pct1(sp)}، وده كبير. ${side === 'sell' ? `متبيعش بأمر سوق. حط أمر بيع محدد قريب من ${px(ask)}، أو بين ${px(bid)} و${px(ask)}.` : `متشتريش بأمر سوق. حط أمر شراء محدد عند ${px(bid)} أو أعلى منه بشوية، بدل ما تدفع ${px(ask)}.`}`);
     else add('ok', `السبريد ${pct1(sp)}، وده صغير، فالتنفيذ سهل.`);
   }
   if (bidQ > 0 && askQ > 0) {
@@ -1942,6 +1980,67 @@ function ocrApply(g) {
   window._shot = true;
   $('#lvP').dispatchEvent(new Event('input'));
 }
+// ================= guide: how to use the app, from search to sell =================
+const newsLinks = sym => { const st = stockOf(sym); if (!st) return [];
+  return [['📰 آخر الأخبار', `https://news.google.com/search?q=${encodeURIComponent('"' + st.name + '" when:30d')}&hl=ar&gl=EG&ceid=EG:ar`],
+    ['📢 الإفصاحات (مباشر)', `https://www.mubasher.info/markets/EGX/stocks/${encodeURIComponent(sym)}/news`], ['📈 الشارت', TV(sym)]] };
+const linkBtns = sym => newsLinks(sym).map(([t, u]) => `<a class="btn ghost" target="_blank" rel="noopener" style="text-align:center;text-decoration:none;background:var(--accbg);color:var(--acc)" href="${esc(u)}">${t}</a>`).join('');
+let GSYM = '';
+R.guide = () => {
+  if (!stockOf(GSYM)) GSYM = '';
+  const step = (n, t, body) => `<div class="card"><h3 style="margin-top:0">${n}. ${t}</h3>${body}</div>`;
+  const ul = a => `<ul class="why">${a.map(x => `<li>${x}</li>`).join('')}</ul>`;
+  const cap = (VAULT?.settings || DATA.settings || {}).capital || '';
+  return `<div class="card hero"><span class="mut">من البحث لحد البيع</span><b style="font-size:21px">امشي على الـ7 خطوات بالترتيب</b>
+    <p class="sm" style="margin:6px 0 0">لو خطوة قالت لأ، سيب السهم وشوف غيره.</p></div>
+  <div class="step watch" style="display:block"><b>خلي الوقف عند شركة السمسرة كمان</b><p class="sm" style="margin:6px 0 0">التطبيق بينبهك مرة بعد الإقفال، مش جوه الجلسة، ومش بينفذ بيع. اعمل أمر أو تنبيه بنفس الرقم في برنامج السمسرة.</p></div>
+  ${step(1, 'شوف السوق الأول', ul(['<b>سوق قوي:</b> كمّل للخطوة 2.', '<b>سوق محايد:</b> نص الكمية، والأسهم القوية بس.', '<b>سوق ضعيف:</b> متشتريش جديد، وتابع اللي معاك.'])
+    + `<p class="sm">حالة السوق في آخر تحديث: <b>${esc(DATA.regime.name)}</b></p><button class="ghost" data-go="market" style="width:100%">افتح السوق</button>`)}
+  ${step(2, 'اختار السهم', `<p class="sm">من <b>الفرص ← أسبوعي</b>، أو دوّر على سهم سمعت عنه. اختاره هنا علشان باقي الخطوات تشتغل عليه:</p>
+    <select id="gS"><option value="">اختار سهم</option>${symOpts(GSYM)}</select><div id="gInfo"></div>
+    <button class="ghost" data-go="ops" style="width:100%;margin-top:8px">افتح الفرص</button>`)}
+  ${step(3, 'اقرا أخباره', `<div id="gNews"></div>${ul(['<b>دوّر على:</b> نتايج الأعمال، توزيع أو تجزئة، زيادة رأس مال، عرض شراء، أو إيقاف تداول.',
+    '<b>اتأكد من المصدر:</b> إفصاح من الشركة أو البورصة، مش كلام جروبات.', '<b>خبر سيئ أو مش فاهمه:</b> استنى.', '<b>خبر حلو والسهم طلع كتير بالفعل:</b> متطاردوش، غالبًا الخبر دخل في السعر.'])}`)}
+  ${step(4, 'افحصه', `<p class="sm">أي ❌ معناها متدخلش دلوقتي. و3 علامات ⚠️ معناها استنى. وراجع كارت الاختبار فوق في «الفرص»: لو مكتوب «للتدريب بس»، متدخلش بفلوس حقيقية.</p><div id="gCheck"></div>`)}
+  ${step(5, 'احسب الكمية وادخل', `<p class="sm">الحاسبة بتخلي خسارتك لو ضرب الوقف في حدود النسبة اللي تختارها، وبتمنع إن سهم واحد ياخد أكتر من 20% من فلوسك.</p>
+    <div class="grid2"><div><label for="gCap">فلوسك المخصصة للأسهم</label><input id="gCap" type="number" inputmode="decimal" value="${esc(cap)}"></div>
+    <div><label for="gRisk">أقصى خسارة في الصفقة %</label><input id="gRisk" type="number" step="0.1" inputmode="decimal" value="1"></div>
+    <div><label for="gIn">سعر الدخول</label><input id="gIn" type="number" step="any" inputmode="decimal"></div>
+    <div><label for="gSt">وقف الخسارة</label><input id="gSt" type="number" step="any" inputmode="decimal"></div></div><div id="gOut" style="margin-top:10px"></div>
+    ${ul(['قارن السعر ببرنامج السمسرة الأول.', 'استخدم <b>أمر محدد</b>، مش أمر سوق.', 'لو السعر طلع فوق الدخول بأكتر من 3%، سيبه.', 'اكتب الدخول والوقف والهدف قبل ما تشتري.'])}<div id="gBuy"></div>`)}
+  ${step(6, 'تابعه كل يوم بعد الإقفال', ul(['قارن <b>سعر الإقفال</b> بالوقف اللي كتبته يوم الشراء.', 'الوقف يطلع بس، ومينزلش أبدًا. التطبيق بيثبّته، وبيرفعه لما السهم يطلع. الاستثناء الوحيد هو التوزيعات والتجزئة، لأن السعر نفسه بيتعدل.', 'شوف لو فيه خبر جديد عن الشركة.', 'متزودش في سهم خسران علشان تنزّل المتوسط.'])
+    + '<button class="ghost" data-go="pf" style="width:100%">افتح أسهمي</button>')}
+  ${step(7, 'بيع إمتى؟', `<div class="list"><div><span>قفل تحت الوقف</span><b class="dn">بيع كله</b></div><div><span>وصل الهدف</span><b>بيع النص، والوقف لسعر الشراء</b></div>
+    <div><span>خبر سيئ غيّر سبب الشراء</span><b class="dn">راجع واخرج</b></div><div><span>شهرين من غير حركة</span><b>قارنه بفرصة تانية</b></div><div><span>نزول عادي فوق الوقف</span><b>متعملش حاجة</b></div></div>
+    <p class="sm mut">الوقف مش ضمان: السهم ممكن يفتح تحته أو ميلاقيش مشتري، فالخسارة تبقى أكبر.</p>`)}
+  <div class="card"><h3 style="margin-top:0">إزاي تحسّن عائدك؟</h3>${ul(['خلي خسايرك صغيرة. خسارة 50% محتاجة مكسب 100% علشان ترجع.', 'صفقات أقل وأنضف، علشان العمولة متاكلش المكسب.', '4 أو 5 أسهم من قطاعات مختلفة.', 'سيب الكسبان يكمل، واقفل الخسران عند الوقف.', 'كل شهر قارن نتيجتك بشهادة البنك وEGX30. لو أقل منهم لفترة طويلة، راجع الطريقة أو قلل المبلغ.'])}
+    <p class="sm mut">مفيش طريقة بتضمن عائد. الخطوات دي بتنظم قرارك وبتحد من الخسارة.</p></div>
+  <div class="card"><h3 style="margin-top:0">روتينك في 10 دقايق</h3>${ul(['<b>بعد الإقفال:</b> الوقف، وبعدين الأخبار، وبعدين «المطلوب منك».', '<b>تاني يوم في الجلسة:</b> نفّذ اللي قررته بس، بأمر محدد.', '<b>آخر الأسبوع:</b> راجع صفقاتك: التزمت بالخطة ولا لأ؟'])}</div>`;
+};
+function guideCalc() {
+  const o = $('#gOut'); if (!o) return;
+  const c = +$('#gCap').value, r = +$('#gRisk').value / 100, e = +$('#gIn').value, s = +$('#gSt').value;
+  if (!(c > 0 && r > 0 && e > 0 && s > 0)) return o.innerHTML = '<p class="sm mut">اكتب الأربع أرقام علشان أحسبلك الكمية.</p>';
+  if (s >= e) return o.innerHTML = '<p class="sm dn">وقف الخسارة لازم يكون أقل من سعر الدخول.</p>';
+  const f = FEE(), one = e - s + (e + s) * f, q = Math.floor(Math.min(c * r / one, c * .2 / (e * (1 + f)))), d = pxd(e);
+  if (q < 1) return o.innerHTML = '<p class="sm dn">المبلغ ده مش كفاية لسهم واحد بالمخاطرة دي.</p>';
+  o.innerHTML = `<div class="lv"><div><small>الكمية</small>${N(q, 0)}</div><div><small>قيمة الشراء</small>${N(q * e, 0)}</div><div><small>الخسارة لو ضرب الوقف</small><span class="dn">${N(q * one, 0)}</span></div></div>
+    <p class="sm" style="margin:0">هدف ضعف المخاطرة: <b>${N(e + 2 * (e - s), d)}</b>. اكتبه مع الوقف <b>${N(s, d)}</b>.</p>${(e - s) / e > .12 ? '<p class="sm dn">⚠️ الوقف بعيد أكتر من 12%. الأحسن تستنى دخول أقرب.</p>' : ''}`;
+}
+function guideStock(fill) {
+  const st = stockOf(GSYM), ask = '<p class="sm mut">اختار السهم في الخطوة 2 الأول.</p>';
+  if (!$('#gNews')) return;
+  if (!st) { $('#gInfo').innerHTML = $('#gBuy').innerHTML = ''; $('#gNews').innerHTML = $('#gCheck').innerHTML = ask; if (fill) { $('#gIn').value = $('#gSt').value = '' } return guideCalc() }
+  const d = pxd(st.close);
+  $('#gInfo').innerHTML = `<p class="sm">آخر سعر عند التطبيق: <b>${N(st.close, d)}</b> (تحديث ${esc(DATA.date)}).</p><button class="ghost" data-stock="${esc(GSYM)}" style="width:100%">كل حاجة عن ${esc(st.name)}</button>`;
+  $('#gNews').innerHTML = `<div class="grid2">${linkBtns(GSYM)}</div>`;
+  $('#gCheck').innerHTML = `<button data-check="${esc(GSYM)}" style="width:100%">🔎 افحص ${esc(st.name)}</button>`;
+  $('#gBuy').innerHTML = `<div class="grid2"><button class="ghost" data-live="${esc(GSYM)}">⚡ راجع السعر دلوقتي</button><button data-buy="${esc(GSYM)}">سجّل الشراء</button></div>`;
+  if (fill) { $('#gIn').value = +st.close.toFixed(d); $('#gSt').value = +st.stop.toFixed(d) }
+  guideCalc();
+}
+document.addEventListener('change', e => { if (e.target.id === 'gS') { GSYM = e.target.value; guideStock(true) } });
+document.addEventListener('input', e => { if (['gCap', 'gRisk', 'gIn', 'gSt'].includes(e.target.id)) guideCalc() });
 COURSE.forEach((u, i) => u.u = u.u.replace(/الوحدة \d+/, 'الوحدة ' + (i + 1)));
 const ALL = COURSE.flatMap(u => u.l);
 const done = () => { const s = new Set(JSON.parse(LS.get('course') || '[]')); (VAULT?.settings?.course || []).forEach(x => s.add(x)); return s };
@@ -1952,7 +2051,7 @@ function markDone(id) {
 const md = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
 const EX = {
   regime: () => `السوق النهارده «${DATA.regime.name}»، و${Math.round(DATA.regime.b50 * 100)}% من الأسهم ماشية فوق متوسط آخر 50 يوم.`,
-  stop: () => { const p = (DATA.picks[DATA.mode] || DATA.picks.weekly || [])[0]; return p ? `مثال من النهارده: ${p.name} سعره ${p.close.toFixed(2)}، وسعر الحماية ${p.stop.toFixed(2)}، يعني أقصى خسارة ${((1 - p.stop / p.close) * 100).toFixed(1)}%. والهدف ${p.target.toFixed(2)}.` : '' },
+  stop: () => { const p = (DATA.picks[DATA.mode] || DATA.picks.weekly || [])[0]; return p ? `مثال من النهارده: ${p.name} سعره ${px(p.close)}، وسعر الحماية ${px(p.stop)}، يعني أقصى خسارة ${((1 - p.stop / p.close) * 100).toFixed(1)}%. والهدف ${px(p.target)}.` : '' },
   size: () => { const c = DATA.cfg, p = (DATA.picks[DATA.mode] || DATA.picks.weekly || [])[0]; return `رأس مالك في الإعدادات ${Math.round(c.capital).toLocaleString('en-US')} جنيه، والمخاطرة المناسبة لمستواك ${(c.risk * 100).toFixed(1)}%، يعني أقصى خسارة ${Math.round(c.capital * c.risk).toLocaleString('en-US')} جنيه في الصفقة.` + (p ? ` وعلشان كده التطبيق بيقترح ${p.qty} سهم من ${p.name}.` : '') },
   sector: () => { const s = DATA.sectors; return s.length > 1 ? `دلوقتي أقوى قطاع هو ${s[0].sector}، وأضعف قطاع هو ${s[s.length - 1].sector}.` : '' },
   trend: () => { const s = DATA.stocks.filter(x => x.signal).sort((a, b) => b.rs - a.rs)[0]; return s ? `مثال: ${s.name} ماشي في اتجاه طالع، وأقوى من ${Math.round(s.rs * 100)}% من أسهم البورصة في آخر 3 شهور.` : '' },
@@ -2000,7 +2099,7 @@ R.set = () => {
   <div class="card"><h3>بياناتك</h3>
     <label for="sCap">رأس المال اللي بتستثمره (جنيه)</label><input id="sCap" type="number" inputmode="numeric" value="${esc(s.capital || DATA.cfg.capital)}">
     <label for="sMon">المبلغ الشهري للاستثمار الطويل</label><input id="sMon" type="number" inputmode="numeric" value="${esc(s.monthly_amount || 3000)}">
-    <label for="sBank">عائد شهادة البنك للمقارنة (% في السنة)</label><input id="sBank" type="number" step="0.01" inputmode="decimal" value="${esc(((s.bank_rate || .1885) * 100).toFixed(2))}">
+    <label for="sBank">عائد شهادة البنك للمقارنة (% في السنة)</label><input id="sBank" type="number" step="any" inputmode="decimal" value="${esc(((s.bank_rate || .1885) * 100).toFixed(2))}">
     <label for="sMode">الوضع اللي النصايح اليومية بتمشي عليه</label>
     <select id="sMode">${[['', 'حسب مستوى المخاطرة'], ['swing', 'مضاربة (أيام)'], ['weekly', 'أسبوعي'], ['long', 'استثمار طويل']].map(([k, t]) => `<option value="${k}"${(s.mode || '') === k ? ' selected' : ''}>${t}</option>`).join('')}</select>
     <button style="margin-top:12px;width:100%" data-save="1">احفظ</button></div>
@@ -2048,29 +2147,42 @@ function tradeSheet(type, sym) {
   sheet(`<h2 style="margin-top:0">${type === 'buy' ? 'سجّل شراء' : 'سجّل بيع'}</h2>
    <label for="tS">السهم</label><select id="tS">${type === 'sell' ? pf.map(p => `<option value="${esc(p.symbol)}"${p.symbol === sym ? ' selected' : ''}>${esc(p.name || p.symbol)}</option>`).join('') : symOpts(sym)}</select>
    <label for="tQ">عدد الأسهم</label><input id="tQ" type="number" inputmode="numeric" value="${type === 'sell' ? (held?.qty || '') : (pick?.qty || '')}">
-   <label for="tP">السعر اللي ${type === 'buy' ? 'اشتريت' : 'بعت'} بيه</label><input id="tP" type="number" step="0.01" inputmode="decimal" value="${esc(priceOf(sym) ?? '')}">
+   <label for="tP">السعر اللي ${type === 'buy' ? 'اشتريت' : 'بعت'} بيه</label><input id="tP" type="number" step="any" inputmode="decimal" value="${esc(priceOf(sym) ?? '')}">
+   ${type === 'buy' ? `<label for="tSt">سعر الحماية (وقف الخسارة)</label><input id="tSt" type="number" step="any" inputmode="decimal" value="${stockOf(sym) ? px(stockOf(sym).stop) : ''}"><p class="sm mut" style="margin:4px 0 0">التطبيق هيثبّته، وهيرفعه بس لما السهم يطلع. اعمل بيه أمر أو تنبيه في برنامج السمسرة كمان.</p>` : ''}
    <div class="row2" style="margin-top:16px"><button id="tGo" class="${type === 'sell' ? 'red' : ''}">تأكيد</button><button class="ghost" data-close="1">إلغاء</button></div>`);
-  $('#tS').addEventListener('change', e => { $('#tP').value = priceOf(e.target.value) ?? '' });
+  $('#tS').addEventListener('change', e => { $('#tP').value = priceOf(e.target.value) ?? ''; const x = stockOf(e.target.value); if ($('#tSt') && x) $('#tSt').value = px(x.stop) });
   $('#tGo').addEventListener('click', async () => {
     const s = $('#tS').value, q = parseInt($('#tQ').value), p = parseFloat($('#tP').value);
     if (!s || !(q > 0) || !(p > 0)) return toast('اكتب الكمية والسعر صح');
+    const sl = +$('#tSt')?.value || null; if (sl && sl >= p) return toast('سعر الحماية لازم يكون أقل من سعر الشراء');
     $('#tGo').disabled = true; $('#tGo').textContent = 'بحفظ...';
     let pnl = 0;
     try {
-      await mutateVault(v => { type === 'buy' ? vBuy(v, s, q, p) : (pnl = vSell(v, s, q, p)) }, `${type} ${s}`);
+      await mutateVault(v => { type === 'buy' ? vBuy(v, s, q, p, sl) : (pnl = vSell(v, s, q, p)) }, `${type} ${s}`);
       close(); go(TAB);
       toast(type === 'buy' ? `✅ اتسجل شراء ${q} سهم ${s}` : `${pnl >= 0 ? '🎉 كسبت' : '📉 خسرت'} ${Math.abs(pnl).toFixed(0)} جنيه`);
       runNow(true);
     } catch (e) { if (e.message !== 'notoken') toast(e.message); $('#tGo').disabled = false; $('#tGo').textContent = 'تأكيد' }
   });
 }
+function stopSheet(sym) {
+  const p = (VAULT?.portfolio || []).find(x => x.symbol === sym), st = stockOf(sym); if (!p || !st) return;
+  const lv = levelOf(p);
+  sheet(`<h2 style="margin-top:0">سعر الحماية: ${esc(st.name)}</h2><p class="sm mut">آخر سعر ${px(st.close)}، والحماية دلوقتي ${px(lv.stop)}. اكتب الرقم اللي عامل بيه أمر أو تنبيه في برنامج السمسرة.</p>
+   <label for="ssV">سعر الحماية</label><input id="ssV" type="number" step="any" inputmode="decimal" value="${px(lv.stop)}"><p id="ssM" class="sm dn"></p>
+   <div class="row2" style="margin-top:12px"><button id="ssGo">احفظ</button><button class="ghost" data-close="1">إلغاء</button></div>`);
+  const warn = () => { const x = +$('#ssV').value; $('#ssM').textContent = x && x < lv.stop && !lv.hitStop ? 'ده أقل من الحماية الحالية. تنزيل الوقف بيكبّر خسارتك المحتملة.' : x >= st.close ? 'ده أعلى من آخر سعر، فالتطبيق هيقولك بيع.' : '' };
+  $('#ssV').addEventListener('input', warn);
+  $('#ssGo').addEventListener('click', async () => { const x = +$('#ssV').value; if (!(x > 0)) return toast('اكتب سعر صحيح');
+    try { await mutateVault(v => { const q = v.portfolio.find(a => a.symbol === sym); if (q) q.stop = x }, 'stop'); close(); go(TAB); toast('اتحفظ ✅') } catch (e) { if (e.message !== 'notoken') toast(e.message) } });
+}
 function calcSheet(sym) {
   const h = portfolio().find(p => p.symbol === sym) || {};
   sheet(`<h2 style="margin-top:0">حاسبة متوسط السعر</h2><p class="mut sm">لو عاوز تشتري كمية زيادة من سهم معاك، الحاسبة دي بتقولك متوسط سعر الشراء بتاعك هيبقى كام.</p>
-   <div class="grid2"><div><label for="c1">معاك كام سهم</label><input id="c1" type="number" inputmode="numeric" value="${h.qty || ''}"></div><div><label for="c2">بمتوسط سعر</label><input id="c2" type="number" step="0.01" inputmode="decimal" value="${h.buy_price || ''}"></div>
-   <div><label for="c3">هتشتري كام سهم</label><input id="c3" type="number" inputmode="numeric"></div><div><label for="c4">بسعر</label><input id="c4" type="number" step="0.01" inputmode="decimal" value="${esc(priceOf(sym) ?? '')}"></div></div>
+   <div class="grid2"><div><label for="c1">معاك كام سهم</label><input id="c1" type="number" inputmode="numeric" value="${h.qty || ''}"></div><div><label for="c2">بمتوسط سعر</label><input id="c2" type="number" step="any" inputmode="decimal" value="${h.buy_price || ''}"></div>
+   <div><label for="c3">هتشتري كام سهم</label><input id="c3" type="number" inputmode="numeric"></div><div><label for="c4">بسعر</label><input id="c4" type="number" step="any" inputmode="decimal" value="${esc(priceOf(sym) ?? '')}"></div></div>
    <div class="card" style="margin-top:12px"><span class="mut sm">المتوسط الجديد</span><div class="big" id="cOut">—</div><p class="sm" id="cNote" style="margin:4px 0 0"></p></div>
-   <label for="c5">أو: عاوز المتوسط يوصل كام؟</label><input id="c5" type="number" step="0.01" inputmode="decimal"><p class="sm" id="cNeed"></p>
+   <label for="c5">أو: عاوز المتوسط يوصل كام؟</label><input id="c5" type="number" step="any" inputmode="decimal"><p class="sm" id="cNeed"></p>
    <button class="ghost" data-close="1" style="width:100%">قفل</button>`);
   const f = () => {
     const a = +$('#c1').value, b = +$('#c2').value, c = +$('#c3').value, d = +$('#c4').value, t = +$('#c5').value;
@@ -2148,6 +2260,7 @@ document.addEventListener('click', async e => {
   if (d.go) return go(d.go);
   if (d.mine) return mineSheet();
   if (d.back) { if (history.state && history.state.prev === d.back) return history.back(); return go(d.back) }
+  if (d.setstop) return stopSheet(d.setstop);
   if (d.tour) return tourSheet();
   if (d.shot) { liveSheet(''); $('#lvOcr').innerHTML = '<b>اختار السهم، وبعدين دوس «📷 اقرا الأرقام من صورة شاشة».</b> ولو الصورة فيها رمز السهم، هيتعرف لوحده.'; return }
   if (d.stock) return stockSheet(d.stock);

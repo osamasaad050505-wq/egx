@@ -11,6 +11,7 @@ import requests
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MACRO = os.path.join(ROOT, "data", "macro")
+from data import drop_open_session
 HIST = os.path.join(ROOT, "state", "market_history.csv")
 FEEDS = ["https://www.alborsaanews.com/feed/", "https://hapijournal.com/feed/"]
 ASSETS = {"EGX30": ("^CASE30", "مؤشر EGX30"), "GOLD": ("GC=F", "الذهب (أوقية بالدولار)"),
@@ -39,6 +40,8 @@ def load_assets(demo=False, log=print):
                 s = raw[t]["Close"].dropna()
                 if len(s) > 30:
                     s.index = pd.to_datetime(s.index).tz_localize(None).normalize()
+                    if k == "EGX30":
+                        s = drop_open_session(s)
                     s.to_csv(os.path.join(MACRO, f"{k}.csv"))
             except Exception:
                 pass
@@ -213,7 +216,7 @@ def fetch_wrap(log=print):
     cands.sort(key=lambda c: c[0], reverse=True)
     tried = 0
     for when, txt, title, link in cands:
-        good = lambda t: re.search(CLOSE_RX, t) and (parse_flows(t) or len(parse_indices(t)) >= 2)
+        good = lambda t: re.search(CLOSE_RX, t) and (any(parse_flows(t).values()) or len(parse_indices(t)) >= 2)
         if good(txt):
             return (when, txt, title, link)
         if link and tried < 8:

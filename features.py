@@ -403,7 +403,7 @@ def ipos(inds, meta, manual, demo=False):
 
 
 # ================================================================== reminders
-def reminders(vault_data, divs, ipo, today=None, save=True):
+def reminders(vault_data, divs, ipo, sent, today=None, save=True):
     today = today or dt.date.today()
     out = []
     z = vault_data.get("zakat") or {}
@@ -421,8 +421,8 @@ def reminders(vault_data, divs, ipo, today=None, save=True):
         d = m.get("end")
         if d and 0 <= (dt.date.fromisoformat(d) - today).days <= 2:
             out.append(dict(kind="ipo", key=f"ipo-{m.get('name')}-{d}", text=f"اكتتاب {m.get('name')} بيقفل يوم {d}."))
-    sent = set(_jload(os.path.join(STATE, "reminded.json"), []))
-    new = [r for r in out if r["key"] not in sent]
+    already = set(sent)
+    new = [r for r in out if r["key"] not in already]
     if save:
-        _jsave(os.path.join(STATE, "reminded.json"), sorted(sent | {r["key"] for r in out})[-300:])
+        sent[:] = sorted(already | {r["key"] for r in out})[-300:]
     return out, new

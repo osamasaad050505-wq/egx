@@ -21,7 +21,7 @@ def fetch_news(query, n=3, days=7):
         return []
 
 
-ICON = {"buy": "🟢", "sell": "🔴", "watch": "🟡", "wait": "⏸️", "ok": "✅"}
+ICON = {"check": "🟠", "buy": "🟢", "sell": "🔴", "watch": "🟡", "wait": "⏸️", "ok": "✅"}
 
 
 def message(p):

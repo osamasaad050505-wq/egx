@@ -8,35 +8,103 @@ import pandas as pd
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(ROOT, "state")
-LAST = os.path.join(STATE, "verdicts.json")
-LOG = os.path.join(STATE, "advice_log.csv")
 RBT = os.path.join(STATE, "rules_backtest.json")
-VTXT = {"sell": "بيع كله", "trim": "بيع جزء", "add": "زوّد", "hold": "احتفظ"}
+VTXT = {"sell": "بيع كله", "trim": "بيع جزء", "add": "زوّد", "hold": "احتفظ", "check": "راجعه بنفسك"}
+
+
+def px(x):
+    """Prices under 1 pound need 4 digits: 0.082 must not become 0.08."""
+    return "—" if x is None else f"{x:.{4 if abs(x) < 1 else 3 if abs(x) < 10 else 2}f}"
+
+
+# ------------------------------------------------------------------ fixed protection level + target per holding
+def update_levels(levels, portfolio, inds, stop_k):
+    """The stop is written down when the stock is first seen, only moves UP, and breaking it is remembered.
+    (It must never be recalculated from today's price: that way a falling stock can never break it.)
+    A split or dividend rescales the levels, because the provider rescales the whole price history."""
+    held = {p["symbol"] for p in portfolio}
+    for s in [s for s in levels if s not in held]:
+        del levels[s]
+    for p in portfolio:
+        s, buy, qty, ust = p["symbol"], float(p["buy_price"]), float(p["qty"]), p.get("stop")
+        i = inds.get(s)
+        if i is None:
+            continue
+        c, ch, atr = i.c, i.chandelier(stop_k), i.atr()
+        lv = levels.get(s)
+        if lv is None or lv.get("since") != p.get("buy_date"):
+            x = float(c.iloc[-1])
+            st = float(ust) if ust else float(ch.iloc[-1]) if ch.iloc[-1] < x else x - 2 * float(atr.iloc[-1])
+            tg = buy + 2 * (buy - st) if st < buy else x + 2 * (x - st)
+            if tg <= x:
+                tg = x + 2 * abs(x - st)
+            levels[s] = dict(since=p.get("buy_date"), stop=st, target=tg, init=st, user=ust, ref=str(c.index[-1].date()), ref_close=x,
+                             hit_stop=str(c.index[-1].date()) if x <= st else None, hit_target=None, tq=None, split=None)
+            continue
+        ref = pd.Timestamp(lv["ref"])
+        base = c[c.index <= ref]
+        if len(base) and lv["ref_close"]:
+            k = float(base.iloc[-1]) / lv["ref_close"]
+            if abs(k - 1) > .002:
+                for f in ("stop", "target", "init"):
+                    lv[f] *= k
+                if k < .7 or k > 1.4:
+                    lv["split"] = dict(k=k, qty=qty, buy=buy)
+        if lv.get("split") and (lv["split"]["qty"] != qty or lv["split"]["buy"] != buy):
+            lv["split"] = None                                 # you corrected the quantity / average price
+        if ust != lv.get("user"):                              # you typed your own stop: it wins
+            lv["user"] = ust
+            if ust:
+                lv["stop"], lv["hit_stop"] = float(ust), None
+                if c.iloc[-1] <= lv["stop"]:
+                    lv["hit_stop"] = str(c.index[-1].date())
+        for d in c.index[c.index > ref]:
+            x = float(c[d])
+            if lv["hit_stop"]:
+                break
+            if x <= lv["stop"]:
+                lv["hit_stop"] = str(d.date()); break
+            if not lv["hit_target"] and float(i.h[d]) >= lv["target"]:
+                lv["hit_target"] = str(d.date())
+                lv["tq"] = lv["tq"] or qty
+            new = float(ch[d]) if ch[d] == ch[d] else lv["stop"]
+            if not lv.get("split") and buy < x and (lv["hit_target"] or (lv["init"] < buy and x - buy >= buy - lv["init"])):
+                new = max(new, buy)                            # the trade paid its risk once: no loss from here
+            if new < x:
+                lv["stop"] = max(lv["stop"], new)
+        lv["ref"], lv["ref_close"] = str(c.index[-1].date()), float(c.iloc[-1])
+    return levels
 
 
 # ------------------------------------------------------------------ verdict (mirror of analyzeHolding in index.html)
-def verdict(h, st, total, mode, max_pos, cash_ok=True):
+def verdict(h, st, lv, total, mode, max_pos, cash_ok=True):
     c, buy = st["close"], h["buy_price"]
     pnl, val = c / buy - 1, h["qty"] * c
     w, maxW = val / total, 1 / max_pos
     sig = st["sw"] if mode == "swing" else st["wk"]
-    score = (st["above200"]) + (st["above50"]) + (st["rs"] >= .6) + (sig is not None) \
-        - (st["rsi"] > 75) - ((st.get("chg5") or 0) > .15) - (st["rs"] < .35)
-    new_stop = st["stop"]
-    if pnl > 0 and c - buy >= c - st["stop"] and st["stop"] < buy:
-        new_stop = buy
-    if c <= st["stop"]:
-        return "sell", f"كسر سعر الحماية {st['stop']:.2f}. بيعه في أول جلسة.", new_stop, score
-    if c >= st["target"] * .995 or (st["rsi"] > 75 and pnl > .15):
-        return "trim", f"وصل الهدف أو طلع كتير بسرعة. بيع النص وارفع الحماية لـ{max(new_stop, buy):.2f}.", new_stop, score
+    score = (st["above200"]) + (st["above50"]) + ((st["rs"] or 0) >= .6) + (sig is not None) \
+        - (st["rsi"] > 75) - ((st.get("chg5") or 0) > .15) - ((st["rs"] or 0) < .35)
+    stop, done = lv["stop"], bool(lv.get("tq") and h["qty"] < lv["tq"])
+    if lv.get("split"):
+        return "check", "سعره اتغير بسبب تجزئة أو توزيع أسهم. عدّل الكمية ومتوسط السعر زي ما هما في برنامج السمسرة.", stop, score
+    if st.get("problem"):
+        return "check", st["problem"], stop, score
+    if lv.get("hit_stop"):
+        return "sell", f"قفل تحت سعر الحماية {px(stop)} يوم {lv['hit_stop']}. القاعدة: بيعه في أول جلسة.", stop, score
+    if not done and lv.get("hit_target"):
+        return "trim", f"وصل الهدف {px(lv['target'])}. بيع النص، وحماية الباقي عند {px(max(stop, buy) if buy < c else stop)}.", stop, score
+    if not done and st["rsi"] > 75 and pnl > .15:
+        return "trim", f"طلع كتير بسرعة. بيع النص، وحماية الباقي عند {px(stop)}.", stop, score
     if score <= 1 and not st["above50"]:
-        return ("sell", "السهم ضعيف وإنت خسران فيه. اخرج منه وحط الفلوس في سهم أقوى.", new_stop, score) if pnl < 0 else \
-               ("trim", "الاتجاه ضعف وإنت كسبان. بيع النص واحمي المكسب.", new_stop, score)
+        if pnl < 0:
+            return "sell", "السهم ضعيف وإنت خسران فيه. القاعدة: اخرج منه.", stop, score
+        if not done:
+            return "trim", "الاتجاه ضعف وإنت كسبان. بيع النص واحمي المكسب.", stop, score
     if w > maxW * 1.5:
-        return "trim", f"السهم واخد {w:.0%} من فلوسك. خفف منه علشان ميبقاش متركز.", new_stop, score
+        return "trim", f"السهم واخد {w:.0%} من فلوسك. خفف منه علشان ميبقاش متركز.", stop, score
     if score >= 3 and sig is not None and sig <= 2 and pnl >= 0 and w < maxW * .9 and cash_ok:
-        return "add", "قوي وفيه إشارة جديدة وإنت كسبان. ممكن تزود بحدود.", new_stop, score
-    return "hold", f"احتفظ وحط الحماية عند {new_stop:.2f}.", new_stop, score
+        return "add", "قوي وفيه إشارة جديدة وإنت كسبان. ممكن تزود بحدود.", stop, score
+    return "hold", f"احتفظ، وسعر الحماية {px(stop)}.", stop, score
 
 
 # ------------------------------------------------------------------ per-stock risk stats
@@ -75,34 +143,34 @@ def dividends(symbols_dates, demo=False):
 
 
 # ------------------------------------------------------------------ alerts + advice log
-def track(v, stocks, mode, max_pos, last_date, log=print):
-    pf = v.data["portfolio"]
+def track(v, priv, stocks, mode, max_pos, last_date, log=print):
+    pf, levels = v.data["portfolio"], priv["levels"]
     cash = float(v.data["settings"].get("cash") or 0)
-    vals = sum(p["qty"] * stocks[p["symbol"]]["close"] for p in pf if p["symbol"] in stocks)
-    total = (vals + cash) or 1
-    old = json.load(open(LAST, encoding="utf-8")) if os.path.exists(LAST) else {}
-    now, changes, rows = {}, [], []
+    total = (sum(p["qty"] * stocks[p["symbol"]]["close"] for p in pf if p["symbol"] in stocks) + cash) or 1
+    old, now, changes, rows = priv["verdicts"], {}, [], []
     for p in pf:
-        st = stocks.get(p["symbol"])
-        if not st:
+        s = p["symbol"]
+        st, lv = stocks.get(s), levels.get(s)
+        if not st or not lv:
             continue
-        vd, txt, stop, score = verdict(p, st, total, mode, max_pos, cash_ok=cash > 1000)
-        now[p["symbol"]] = vd
-        rows.append(dict(symbol=p["symbol"], name=st["name"], verdict=vd, text=txt, stop=stop, score=int(score)))
-        prev = old.get(p["symbol"])
-        if prev != vd and (prev is not None or vd in ("sell", "trim")):
-            changes.append(dict(symbol=p["symbol"], name=st["name"], old=VTXT.get(prev, "جديد"), new=VTXT[vd], text=txt))
-    json.dump(now, open(LAST, "w", encoding="utf-8"), ensure_ascii=False)
-    # log advice when it changes (one row per change, not per day)
-    lg = pd.read_csv(LOG, dtype={"symbol": str}) if os.path.exists(LOG) else \
-        pd.DataFrame(columns=["date", "symbol", "verdict", "price", "qty"])
+        vd, txt, stop, score = verdict(p, st, lv, total, mode, max_pos, cash_ok=cash > 1000)
+        if vd == "trim" and "متركز" not in txt and not lv.get("tq"):
+            lv["tq"] = p["qty"]                                # remember the size, so "sell half" is asked only once
+        now[s] = vd
+        rows.append(dict(symbol=s, name=st["name"], verdict=vd, text=txt, stop=stop, target=lv["target"], score=int(score)))
+        prev = old.get(s)
+        if prev != vd and (prev is not None or vd in ("sell", "trim", "check")):
+            changes.append(dict(symbol=s, name=st["name"], old=VTXT.get(prev, "جديد"), new=VTXT[vd], text=txt))
+    priv["verdicts"] = now
+    lg = pd.DataFrame(priv["advice_log"], columns=["date", "symbol", "verdict", "price", "qty"])
+    lg[["price", "qty"]] = lg[["price", "qty"]].astype(float)
     lastv = lg.groupby("symbol").verdict.last().to_dict() if len(lg) else {}
     new = [dict(date=last_date, symbol=r["symbol"], verdict=r["verdict"], price=stocks[r["symbol"]]["close"],
                 qty=next(p["qty"] for p in pf if p["symbol"] == r["symbol"]))
-           for r in rows if lastv.get(r["symbol"]) != r["verdict"]]
+           for r in rows if r["verdict"] != "check" and lastv.get(r["symbol"]) != r["verdict"]]
     if new:
-        lg = pd.concat([lg, pd.DataFrame(new)], ignore_index=True)
-        lg.to_csv(LOG, index=False)
+        lg = pd.concat([lg, pd.DataFrame(new)], ignore_index=True) if len(lg) else pd.DataFrame(new)
+    priv["advice_log"] = lg.to_dict("records")[-1500:]
     return rows, changes, scorecard(lg, stocks, v, last_date)
 
 
@@ -141,14 +209,15 @@ def backtest_rules(inds, lb, cfg, force=False, log=print):
         if (dt.date.today() - dt.date.fromisoformat(old["date"])).days < 7:
             return old
     from engine import state
-    top = [s for s in lb["strategies"] if s["name"] in {"pullback", "rsi_rev", "bollinger", "vol_break"}][:3] or lb["strategies"][:3]
+    top = [s for s in lb["strategies"] if s.get("used")] or lb["strategies"][:3]
     roc = pd.concat({s: i.roc(63) for s, i in inds.items()}, axis=1).rank(axis=1, pct=True)
     recs = []
     for s, i in inds.items():
         c = i.c
-        stop = i.chandelier(cfg["stop_atr_mult"])
-        stop = stop.where(stop < c, c - 2 * i.atr())
-        target = c + 2 * (c - stop)
+        ch = i.chandelier(cfg["stop_atr_mult"])
+        first = ch.where(ch < c, c - 2 * i.atr()).shift(20)          # level written down on the buying day (20 sessions ago)
+        stop = pd.concat([first, ch.where(ch < c).shift(1).rolling(19, min_periods=1).max()], axis=1).max(axis=1)
+        target = c.shift(20) + 2 * (c.shift(20) - first)
         a50, a200, rsi, chg5 = c > i.sma(50), c > i.sma(200), i.rsi(14), c.pct_change(5)
         rs = roc[s]
         sig = pd.concat([state(i, t["name"], t["params"], cfg["stop_atr_mult"]) for t in top], axis=1).max(axis=1) > 0
@@ -159,7 +228,7 @@ def backtest_rules(inds, lb, cfg, force=False, log=print):
             - (rsi > 75).astype(int) - (chg5 > .15).astype(int) - (rs < .35).astype(int)
         weak = (score <= 1) & ~a50
         sell = (c <= stop) | (weak & (pnl < 0))
-        trim = ~sell & ((c >= target * .995) | ((rsi > 75) & (pnl > .15)) | (weak & (pnl >= 0)))
+        trim = ~sell & ((c >= target) | ((rsi > 75) & (pnl > .15)) | (weak & (pnl >= 0)))
         add = ~sell & ~trim & (score >= 3) & fresh & (pnl >= 0)
         vd = pd.Series("hold", c.index).mask(add, "add").mask(trim, "trim").mask(sell, "sell")
         fwd = c.shift(-20) / c - 1
