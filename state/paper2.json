@@ -3,10 +3,22 @@
  "cash": 100000,
  "capital": 100000,
  "positions": {},
- "orders": {},
+ "orders": {
+  "SUGR": {
+   "side": "buy",
+   "date": "2026-12-24",
+   "qty": 417,
+   "stop": 52.151654819851395,
+   "ref": 58.5
+  }
+ },
  "history": [
   {
    "date": "2026-12-23",
+   "equity": 100000
+  },
+  {
+   "date": "2026-12-24",
    "equity": 100000
   }
  ],
